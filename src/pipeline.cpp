@@ -179,5 +179,28 @@ ec::Result<ec::Tokens> ec::tokenize(const ec::TranslationUnit& unit)
         }
     }
 
+   if (!diagnostics.empty())
+        return diagnostics;
+
+    ec::Token endToken{};
+
+    endToken.kind = ec::TokenKind::End;
+
+    if (!unit.empty())
+    {
+        endToken.where = {
+            unit.back().origin.path,
+            unit.back().origin.line,
+            unit.back().text.size() + 1
+        };
+    }
+
+    tokens.push_back(std::move(endToken));
+
     return tokens;
+}
+
+ec::Result<ec::Program> ec::parse(const ec::Tokens& tokens)
+{
+
 }
