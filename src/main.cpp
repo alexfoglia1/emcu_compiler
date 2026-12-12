@@ -7,14 +7,14 @@
 int main(int argc, char* argv[])
 {
     if (argc != 2) {
-        std::cerr << "Uso: ecc sorgente.ec\n";
+        std::cerr << "Usage: ecc sourcefile.ec\n";
         return EXIT_FAILURE;
     }
 
     ec::SourceFile source{argv[1], {}};
     std::ifstream input(source.path, std::ios::binary);
     if (!input) {
-        std::cerr << "Impossibile aprire " << source.path << '\n';
+        std::cerr << "Cannot open " << source.path << '\n';
         return EXIT_FAILURE;
     }
 
@@ -23,18 +23,22 @@ int main(int argc, char* argv[])
         source.bytes.append(buffer, static_cast<std::size_t>(input.gcount()));
     }
     if (input.bad() || !input.eof()) {
-        std::cerr << "Errore di lettura di " << source.path << '\n';
+        std::cerr << "Cannot read " << source.path << '\n';
         return EXIT_FAILURE;
     }
 
-    std::cout << source.path << " - " << source.bytes.size() << " byte letti\n";
+    std::cout << source.path << " is " << source.bytes.size() << " bytes long\n";
 
     auto res = ec::preprocess(source);
+
     if (auto* unit = std::get_if<ec::TranslationUnit>(&res))
     {
-        auto tokens = ec::tokenize(*unit);
+        for (const auto& line : *unit)
+        {
+            std::cout << line.origin.line << " | " << line.text << std::endl;
+        }
 
-
+        // auto tokens = ec::tokenize(*unit);
     }
 
     // TODO: propagare le diagnostiche e fermarsi al primo stadio fallito.
