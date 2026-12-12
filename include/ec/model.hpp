@@ -1,0 +1,130 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace ec {
+
+struct SourceFile {
+    std::filesystem::path path;
+    std::string bytes;
+};
+
+struct Location {
+    std::filesystem::path path;
+    std::size_t line;    // Da 1
+    std::size_t column;  // Da 1
+};
+
+struct Diagnostic {
+    Location where;
+    std::string message;
+};
+
+// Convenzione proposta: ogni fase restituisce un valore oppure gli errori.
+template<class T>
+using Result = std::variant<T, std::vector<Diagnostic>>;
+
+enum class Directive { Include, Define };
+
+struct SourceLine {
+    Location origin;
+    std::string text;
+};
+
+using TranslationUnit = std::vector<SourceLine>;
+
+enum class Scalar {
+    Int8, UInt8, Int16, UInt16, Int32, UInt32, Char
+};
+
+struct ObjectType {
+    Scalar element;
+    std::optional<std::uint32_t> extent; // Assente per uno scalare
+};
+
+using ReturnType = std::optional<Scalar>; // Assente per void
+
+enum class TokenKind {
+    Identifier, IntegerLiteral, CharacterLiteral, TypeName, Void,
+    If, Else, While, For, Return,
+    LeftParen, RightParen, LeftBrace, RightBrace, LeftBracket, RightBracket,
+    Semicolon, Comma, Operator, End
+};
+
+struct Token {
+    Location where;
+    TokenKind kind;
+    std::string spelling;
+};
+
+// Indici nelle due tabelle di Program. Evitano puntatori invalidati dai resize.
+struct ExprId { std::size_t index; };
+struct StmtId { std::size_t index; };
+
+struct Literal { std::string spelling; };
+struct Name { std::string identifier; };
+struct Subscript { ExprId array; ExprId index; };
+struct Unary { std::string op; ExprId operand; };
+struct Binary { std::string op; ExprId lhs; ExprId rhs; };
+struct Assignment { ExprId target; ExprId value; };
+struct Call { std::string function; std::vector<ExprId> arguments; };
+
+struct Expression {
+    Location where;
+    std::variant<Literal, Name, Subscript, Unary, Binary, Assignment, Call> node;
+};
+
+struct Variable {
+    Location where;
+    ObjectType type;
+    std::string name;
+};
+
+struct Declaration { Variable variable; std::optional<ExprId> initializer; };
+struct ExpressionStatement { ExprId expression; };
+struct Block { std::vector<StmtId> statements; };
+
+// else if equivale a un altro If nel ramo alternativo.
+struct If {
+    ExprId condition;
+    StmtId thenBranch;
+    std::optional<StmtId> elseBranch;
+};
+
+struct While { ExprId condition; StmtId body; };
+struct For {
+    std::optional<StmtId> init; // Dichiarazione o espressione
+    std::optional<ExprId> condition;
+    std::optional<ExprId> step;
+    StmtId body;
+};
+
+struct Return { std::optional<ExprId> value; };
+
+struct Statement {
+    Location where;
+    std::variant<Declaration, ExpressionStatement, Block, If, While, For, Return> node;
+};
+
+struct Function {
+    Location where;
+    ReturnType result;
+    std::string name;
+    std::vector<Variable> parameters;
+    StmtId body;
+};
+
+struct Program {
+    std::vector<Expression> expressions;
+    std::vector<Statement> statements;
+    std::vector<Declaration> globals;
+    std::vector<Function> functions;
+};
+
+} // namespace ec

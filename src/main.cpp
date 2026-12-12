@@ -1,0 +1,50 @@
+#include "ec/pipeline.hpp"
+
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+
+int main(int argc, char* argv[])
+{
+    if (argc != 2) {
+        std::cerr << "Uso: ecc sorgente.ec\n";
+        return EXIT_FAILURE;
+    }
+
+    ec::SourceFile source{argv[1], {}};
+    std::ifstream input(source.path, std::ios::binary);
+    if (!input) {
+        std::cerr << "Impossibile aprire " << source.path << '\n';
+        return EXIT_FAILURE;
+    }
+
+    char buffer[8192];
+    while (input.read(buffer, sizeof buffer) || input.gcount() > 0) {
+        source.bytes.append(buffer, static_cast<std::size_t>(input.gcount()));
+    }
+    if (input.bad() || !input.eof()) {
+        std::cerr << "Errore di lettura di " << source.path << '\n';
+        return EXIT_FAILURE;
+    }
+
+    std::cout << source.path << " - " << source.bytes.size() << " byte letti\n";
+
+    auto res = ec::preprocess(source);
+    if (auto* unit = std::get_if<ec::TranslationUnit>(&res))
+    {
+        auto tokens = ec::tokenize(*unit);
+
+
+    }
+
+    // TODO: propagare le diagnostiche e fermarsi al primo stadio fallito.
+    // 1. ec::preprocess(source)
+    // 2. ec::tokenize(unit)
+    // 3. ec::parse(tokens)
+    // 4. ec::analyze(program)
+    // 5. ec::emcu::planStorage(program, analysis)
+    // 6. ec::emcu::emitAssembly(program, analysis, layout, target)
+    // 7. Scrivere il sorgente .S solo dopo il completamento delle verifiche.
+    std::cerr << "Compilazione eC non implementata. Nessun .S generato.\n";
+    return 2;
+}
