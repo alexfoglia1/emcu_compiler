@@ -9,6 +9,56 @@
 static const std::regex defineRegex(R"(^\s*#define\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+(.+)$)");
 static const std::regex identifierRegex(R"([a-zA-Z_][a-zA-Z0-9_]*)");
 
+static const std::unordered_map<std::string, ec::TokenKind> keywords =
+{
+    {"void",     ec::TokenKind::Void},
+    {"if",       ec::TokenKind::If},
+    {"else",     ec::TokenKind::Else},
+    {"while",    ec::TokenKind::While},
+    {"for",      ec::TokenKind::For},
+    {"return",   ec::TokenKind::Return},
+
+    {"int8_t",   ec::TokenKind::TypeName},
+    {"uint8_t",  ec::TokenKind::TypeName},
+    {"int16_t",  ec::TokenKind::TypeName},
+    {"uint16_t", ec::TokenKind::TypeName},
+    {"int32_t",  ec::TokenKind::TypeName},
+    {"uint32_t", ec::TokenKind::TypeName},
+    {"char",     ec::TokenKind::TypeName}
+};
+
+static const std::vector<std::pair<ec::TokenKind, std::regex>> tokenRegex =
+{
+    {ec::TokenKind::IntegerLiteral,   std::regex(R"(0[xX][0-9a-fA-F]+|[0-9]+)")},
+    {ec::TokenKind::CharacterLiteral, std::regex(R"('(?:\\.|[^'\\])')")},
+    {ec::TokenKind::Identifier,       std::regex(R"([a-zA-Z_][a-zA-Z0-9_]*)")},
+
+    {ec::TokenKind::LeftParen,        std::regex(R"(\()")},
+    {ec::TokenKind::RightParen,       std::regex(R"(\))")},
+    {ec::TokenKind::LeftBrace,        std::regex(R"(\{)")},
+    {ec::TokenKind::RightBrace,       std::regex(R"(\})")},
+    {ec::TokenKind::LeftBracket,      std::regex(R"(\[)")},
+    {ec::TokenKind::RightBracket,     std::regex(R"(\])")},
+    {ec::TokenKind::Semicolon,        std::regex(R"(;)")},
+    {ec::TokenKind::Comma,            std::regex(R"(,)")},
+
+    {ec::TokenKind::Operator,         std::regex(R"(==|!=|<=|>=|\+\+|--|&&|\|\||<<|>>|[+\-*/%=<>!&|^~])")}
+};
+
+static std::vector<std::pair<std::size_t, std::string>> extract_identifiers(const std::string& line)
+{
+    std::vector<std::pair<std::size_t, std::string>> identifiers;
+    auto begin = std::sregex_iterator(line.begin(), line.end(), identifierRegex);
+    auto end = std::sregex_iterator();
+
+    for (auto it = begin; it != end; ++it)
+    {
+        identifiers.emplace_back(it->position(), it->str());
+    }
+
+    return identifiers;
+}
+
 ec::Result<ec::TranslationUnit> ec::preprocess(const ec::SourceFile& root)
 {
     ec::TranslationUnit unit;
@@ -42,15 +92,9 @@ ec::Result<ec::TranslationUnit> ec::preprocess(const ec::SourceFile& root)
             expanded_line.origin = { root.path, lineNumber, 1 };
             std::size_t lastPos = 0;
 
-            auto begin = std::sregex_iterator(line.begin(), line.end(), identifierRegex);
-            auto end = std::sregex_iterator();
-            for (auto it = begin; it != end; ++it)
+            for (const auto& [position, identifier] : extract_identifiers(line))
             {
-                const std::smatch& idmatch = *it;
-                std::string identifier = idmatch.str();
-
-                expanded_line.text.append(line, lastPos, idmatch.position() - lastPos);
-
+                expanded_line.text.append(line, lastPos, position - lastPos);
                 if (auto def = _mDefines.find(identifier); def != _mDefines.end())
                 {
                     expanded_line.text += def->second;
@@ -59,14 +103,81 @@ ec::Result<ec::TranslationUnit> ec::preprocess(const ec::SourceFile& root)
                 {
                     expanded_line.text += identifier;
                 }
-
-                lastPos = idmatch.position() + idmatch.length();
+                lastPos = position + identifier.length();
             }
 
             expanded_line.text.append(line, lastPos);
-            unit.push_back(expanded_line);
+            unit.push_back(std::move(expanded_line));
         }
+
     }
 
     return unit;
+}
+
+ec::Result<ec::Tokens> ec::tokenize(const ec::TranslationUnit& unit)
+{
+    ec::Tokens tokens;
+    std::vector<ec::Diagnostic> diagnostics;
+
+    for (auto& line : unit)
+    {
+        std::size_t cursor = 0;
+
+        while (cursor < line.text.size())
+        {
+            if (std::isspace(static_cast<unsigned char>(line.text[cursor])))
+            {
+                ++cursor;
+                continue;
+            }
+
+            bool matched = false;
+            for (const auto& [kind, regex] : tokenRegex)
+            {
+                std::smatch match;
+
+                if (std::regex_search(line.text.cbegin() + cursor, line.text.cend(), match, regex, std::regex_constants::match_continuous))
+                {
+                    ec::Token token;
+
+                    token.where = {
+                        line.origin.path,
+                        line.origin.line,
+                        cursor + 1
+                    };
+
+                    token.spelling = match.str();
+                    token.kind = kind;
+
+                    if (kind == ec::TokenKind::Identifier)
+                    {
+                        if (auto it = keywords.find(token.spelling);
+                            it != keywords.end())
+                        {
+                            token.kind = it->second;
+                        }
+                    }
+
+                    tokens.push_back(std::move(token));
+
+                    cursor += match.length();
+                    matched = true;
+                    break;
+                }
+            }
+
+            if (!matched)
+            {
+                diagnostics.push_back({
+                    {line.origin.path, line.origin.line, cursor + 1},
+                    "Unexpected character"
+                    });
+
+                ++cursor;
+            }
+        }
+    }
+
+    return tokens;
 }

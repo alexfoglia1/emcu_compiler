@@ -29,16 +29,21 @@ int main(int argc, char* argv[])
 
     std::cout << source.path << " is " << source.bytes.size() << " bytes long\n";
 
-    auto res = ec::preprocess(source);
+    auto res_pp = ec::preprocess(source);
 
-    if (auto* unit = std::get_if<ec::TranslationUnit>(&res))
+    if (auto* unit = std::get_if<ec::TranslationUnit>(&res_pp))
     {
         for (const auto& line : *unit)
         {
             std::cout << line.origin.line << " | " << line.text << std::endl;
         }
 
-        // auto tokens = ec::tokenize(*unit);
+        auto res_lxr = ec::tokenize(*unit);
+
+        if (auto* tokens = std::get_if<ec::Tokens>(&res_lxr))
+        {
+            auto res_prs = ec::parse(*tokens);
+        }
     }
 
     // TODO: propagare le diagnostiche e fermarsi al primo stadio fallito.
