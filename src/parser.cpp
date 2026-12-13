@@ -1,4 +1,5 @@
 #include "ec/parser.hpp"
+#include <limits>
 
 const ec::Token& Parser::advance()
 {
@@ -113,7 +114,7 @@ std::uint32_t Parser::parseArraySize()
     return size;
 }
 
-ec::Variable Parser::parseVariable()
+ec::Variable Parser::parseVariable(bool allowInference)
 {
     ec::Variable variable{};
     variable.where = peek().where;
@@ -121,17 +122,65 @@ ec::Variable Parser::parseVariable()
     variable.name = expect(K::Identifier, "Expected variable name").spelling;
     if (match(K::LeftBracket))
     {
-        variable.type.extent = parseArraySize();
+        // Zero is a temporary marker for [] and cannot be written as [0].
+        variable.type.extent = allowInference && check(K::RightBracket) ? 0u : parseArraySize();
         expect(K::RightBracket, "Expected ']'");
     }
     return variable;
 }
 
 // Una dichiarazione globale va in globals. Una locale diventa uno Statement.
+ec::StringInitializer Parser::parseStringInitializer()
+{
+    const auto& token = expect(K::StringLiteral, "Expected string literal");
+    ec::StringInitializer result{token.where, {}};
+    const auto& text = token.spelling;
+    for (std::size_t i = 1; i + 1 < text.size(); ++i)
+    {
+        char c = text[i];
+        if (c == '\\')
+        {
+            auto where = token.where;
+            where.column += i;
+            switch (c = text[++i])
+            {
+            case '0': c = '\0'; break;
+            case 'a': c = '\a'; break;
+            case 'b': c = '\b'; break;
+            case 't': c = '\t'; break;
+            case 'n': c = '\n'; break;
+            case 'v': c = '\v'; break;
+            case 'f': c = '\f'; break;
+            case 'r': c = '\r'; break;
+            case '\\': case '\'': case '"': case '?': break;
+            default: throw ec::Diagnostic{where, "Unsupported string escape"};
+            }
+        }
+        result.bytes.push_back(c);
+    }
+    result.bytes.push_back('\0');
+    if (result.bytes.size() > std::numeric_limits<std::uint32_t>::max())
+        throw ec::Diagnostic{token.where, "String initializer too large"};
+    return result;
+}
+
 ec::Declaration Parser::parseDeclaration()
 {
-    ec::Declaration declaration{ parseVariable(), std::nullopt };
-    if (matchOperator("=")) declaration.initializer = parseExpression();
+    ec::Declaration declaration{ parseVariable(true), std::nullopt };
+    if (matchOperator("="))
+    {
+        if (check(K::StringLiteral))
+            declaration.stringInitializer = parseStringInitializer();
+        else
+            declaration.initializer = parseExpression();
+    }
+    auto& extent = declaration.variable.type.extent;
+    if (extent && *extent == 0)
+    {
+        if (!declaration.stringInitializer)
+            fail("Unsized array requires a string initializer");
+        extent = static_cast<std::uint32_t>(declaration.stringInitializer->bytes.size());
+    }
     expect(K::Semicolon, "Expected ';'");
     return declaration;
 }

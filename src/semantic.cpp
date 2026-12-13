@@ -1,8 +1,9 @@
 #include "ec/semantic.hpp"
 
+
 [[noreturn]] void fail(const Location& where, std::string message)
 {
-    throw Diagnostic{ where, std::move(message) };
+    throw Diagnostic{where, std::move(message)};
 }
 
 // Le conversioni sono implicite. Il backend deve applicare il tipo di
@@ -34,7 +35,7 @@ constexpr Scalar commonType(Scalar lhs, Scalar rhs)
 
 ExpressionInfo scalar(Scalar type)
 {
-    return { ObjectType{type, std::nullopt}, std::nullopt, false };
+    return {ObjectType{type, std::nullopt}, std::nullopt, false};
 }
 
 std::uint32_t number(const Literal& literal, const Location& where)
@@ -59,9 +60,6 @@ bool character(const Literal& literal)
     return !literal.spelling.empty() && literal.spelling.front() == '\'';
 }
 
-
-
-
 Analysis SemanticAnalyzer::run()
 {
     _analysis.expressions.resize(_program.expressions.size());
@@ -80,6 +78,8 @@ void SemanticAnalyzer::registerFunctions()
     for (std::size_t i = 0; i < _program.functions.size(); ++i)
     {
         const auto& fn = _program.functions[i];
+        if (fn.name == "__int")
+            fail(fn.where, "Reserved intrinsic name '__int'");
         if (!_functions.emplace(fn.name, i).second)
             fail(fn.where, "Duplicate function '" + fn.name + "'");
     }
@@ -90,7 +90,7 @@ void SemanticAnalyzer::validateEntryPoint()
     const auto it = _functions.find("main");
     if (it == _functions.end())
     {
-        Location where{ {}, 1, 1 };
+        Location where{{}, 1, 1};
         if (!_program.functions.empty()) where = _program.functions.front().where;
         else if (!_program.globals.empty()) where = _program.globals.front().variable.where;
         fail(where, "Missing entry point 'void main()'");
@@ -116,7 +116,7 @@ void SemanticAnalyzer::declareVariable(const Variable& var)
         if (!n || n > std::numeric_limits<std::uint32_t>::max() / scalarSize(var.type.element))
             fail(var.where, "Invalid array byte size for '" + var.name + "'");
     }
-    _analysis.symbols.push_back({ var, scope.id });
+    _analysis.symbols.push_back({var, scope.id});
 }
 
 std::optional<std::size_t> SemanticAnalyzer::lookup(const std::string& name) const
@@ -129,6 +129,18 @@ std::optional<std::size_t> SemanticAnalyzer::lookup(const std::string& name) con
 
 void SemanticAnalyzer::initializer(const Declaration& decl)
 {
+    if (decl.stringInitializer)
+    {
+        const auto& s = *decl.stringInitializer;
+        const auto& t = decl.variable.type;
+        if (!t.extent || t.element != Scalar::Char)
+            fail(s.where, "String initializer requires a char array");
+        if (s.bytes.size() > *t.extent)
+            fail(s.where, "String initializer for '" + decl.variable.name +
+                 "' needs " + std::to_string(s.bytes.size()) +
+                 " bytes including NUL, capacity is " + std::to_string(*t.extent));
+        return;
+    }
     if (!decl.initializer) return;
     if (decl.variable.type.extent)
         fail(decl.variable.where, "Array initializers are not supported");
@@ -255,13 +267,58 @@ ExpressionInfo SemanticAnalyzer::call(const Call& node, const Location& where)
 {
     if (lookup(node.function))
         fail(where, "Object '" + node.function + "' is not callable");
+    if (node.function == "__int")
+    {
+        if (node.arguments.empty())
+            fail(where, "__int expects an interrupt vector");
+
+        const auto id = node.arguments.front();
+        const auto& vector = expr(id);
+        const auto* literal = std::get_if<Literal>(&vector.node);
+        if (!literal || character(*literal))
+            fail(vector.where, "Expected integer literal for interrupt vector");
+        const auto index = number(*literal, vector.where);
+        if (index > 255)
+            fail(vector.where, "Interrupt vector must be in [0, 255]");
+        expression(id);
+
+        // ABI di firmware.S. Il vettore non occupa uno slot sullo stack.
+        const auto argc = node.arguments.size() - 1;
+        if (index <= 3)
+        {
+            const std::size_t expected = index == 1 ? 0 : 1;
+            if (argc != expected)
+                fail(where, "INT " + std::to_string(index) + " expects " +
+                     std::to_string(expected) + " payload argument(s)");
+            if (index == 1) return scalar(Scalar::Char); // getchar
+            const auto arg = node.arguments[1];
+            if (index == 0) // printf
+            {
+                const auto t = expression(arg).type;
+                if (!t || !t->extent || t->element != Scalar::Char)
+                    fail(expr(arg).where, "INT 0 expects a char array");
+            }
+            else requireScalar(arg); // print_two, putchar
+            return {std::nullopt, std::nullopt, false};
+        }
+
+        // ISR personalizzate. Lo sviluppatore garantisce la firma e il bilanciamento.
+        for (std::size_t j = 1; j < node.arguments.size(); ++j)
+        {
+            const auto arg = node.arguments[j];
+            if (!expression(arg).type)
+                fail(expr(arg).where, "Void argument to __int");
+        }
+        return scalar(Scalar::UInt32);
+    }
+
     const auto it = _functions.find(node.function);
     if (it == _functions.end()) fail(where, "Unknown function '" + node.function + "'");
     const auto& fn = _program.functions[it->second];
     if (fn.parameters.size() != node.arguments.size())
         fail(where, "Function '" + node.function + "' expects " +
-            std::to_string(fn.parameters.size()) + " arguments, got " +
-            std::to_string(node.arguments.size()));
+             std::to_string(fn.parameters.size()) + " arguments, got " +
+             std::to_string(node.arguments.size()));
 
     for (std::size_t i = 0; i < node.arguments.size(); ++i)
     {
@@ -274,11 +331,11 @@ ExpressionInfo SemanticAnalyzer::call(const Call& node, const Location& where)
             const auto actual = expression(arg).type;
             if (!actual || actual->extent != parameter.extent || actual->element != parameter.element)
                 fail(expr(arg).where, "Incompatible array for parameter '" +
-                    fn.parameters[i].name + "' of '" + fn.name + "'");
+                     fn.parameters[i].name + "' of '" + fn.name + "'");
         }
     }
     if (fn.result) return scalar(*fn.result);
-    return { std::nullopt, std::nullopt, false };
+    return {std::nullopt, std::nullopt, false};
 }
 
 ExpressionInfo SemanticAnalyzer::infer(const Expression& e)
@@ -294,7 +351,7 @@ ExpressionInfo SemanticAnalyzer::infer(const Expression& e)
         const auto index = lookup(name->identifier);
         if (!index) fail(e.where, "Undeclared variable '" + name->identifier + "'");
         const auto type = _analysis.symbols[*index].declaration.type;
-        return { type, index, !type.extent };
+        return {type, index, !type.extent};
     }
     if (const auto* sub = std::get_if<Subscript>(&e.node))
     {
@@ -318,7 +375,7 @@ ExpressionInfo SemanticAnalyzer::infer(const Expression& e)
                     fail(index.where, "Array index out of bounds");
             }
         }
-        return { ObjectType{array.type->element, std::nullopt}, array.symbol, true };
+        return {ObjectType{array.type->element, std::nullopt}, array.symbol, true};
     }
     if (const auto* a = std::get_if<Assignment>(&e.node))
     {

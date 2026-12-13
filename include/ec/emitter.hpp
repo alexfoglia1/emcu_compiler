@@ -61,12 +61,14 @@ class Emitter
     void address(ExprId id);
     void load(Scalar t);
     void store(Scalar t);
+    void emitData();
+    void initString(std::size_t index, const StringInitializer& s);
     void init(const Declaration& d);
     void value(ExprId id);
     void unary(const Unary& u, const Location& where);
     void binary(const Binary& b, const Location& where);
     void compare(const string& op, bool unsignedOperands);
-    void call(const Call& c);
+    void call(const Call& c, ExprId id);
     void statement(StmtId id);
     void function(std::size_t index);
     void helpers();

@@ -1,4 +1,5 @@
 #include <regex>
+#include <cctype>
 #include <string>
 #include <sstream>
 
@@ -10,7 +11,7 @@
 
 
 static const std::regex defineRegex(R"(^\s*#define\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+(.+)$)");
-static const std::regex identifierRegex(R"([a-zA-Z_][a-zA-Z0-9_]*)");
+
 
 static const std::unordered_map<std::string, ec::TokenKind> keywords =
 {
@@ -51,12 +52,28 @@ static const std::vector<std::pair<ec::TokenKind, std::regex>> tokenRegex =
 static std::vector<std::pair<std::size_t, std::string>> extract_identifiers(const std::string& line)
 {
     std::vector<std::pair<std::size_t, std::string>> identifiers;
-    auto begin = std::sregex_iterator(line.begin(), line.end(), identifierRegex);
-    auto end = std::sregex_iterator();
-
-    for (auto it = begin; it != end; ++it)
+    // A macro name is never expanded inside quoted text or a numeric token.
+    std::size_t i = 0;
+    while (i < line.size())
     {
-        identifiers.emplace_back(it->position(), it->str());
+        const char c = line[i++];
+        if (c == '"' || c == '\'')
+        {
+            while (i < line.size())
+            {
+                const char ch = line[i++];
+                if (ch == c) break;
+                if (ch == '\\' && i < line.size()) ++i;
+            }
+        }
+        else if (c == '_' || std::isalnum(static_cast<unsigned char>(c)))
+        {
+            const auto start = i - 1;
+            while (i < line.size() && (line[i] == '_' ||
+                   std::isalnum(static_cast<unsigned char>(line[i])))) ++i;
+            if (!std::isdigit(static_cast<unsigned char>(c)))
+                identifiers.emplace_back(start, line.substr(start, i - start));
+        }
     }
 
     return identifiers;
@@ -132,6 +149,29 @@ ec::Result<ec::Tokens> ec::tokenize(const ec::TranslationUnit& unit)
             if (std::isspace(static_cast<unsigned char>(line.text[cursor])))
             {
                 ++cursor;
+                continue;
+            }
+
+            // Linear scan to avoid regex recursion on long strings.
+            if (line.text[cursor] == '"')
+            {
+                const auto start = cursor++;
+                auto where = line.origin;
+                where.column += start;
+                while (cursor < line.text.size() && line.text[cursor] != '"')
+                {
+                    if (line.text[cursor] == '\\' && cursor + 1 < line.text.size())
+                        ++cursor;
+                    ++cursor;
+                }
+                if (cursor == line.text.size())
+                    return std::vector<ec::Diagnostic>{{where, "Unterminated string literal"}};
+                ++cursor;
+                ec::Token token{};
+                token.kind = ec::TokenKind::StringLiteral;
+                token.where = where;
+                token.spelling = line.text.substr(start, cursor - start);
+                tokens.push_back(std::move(token));
                 continue;
             }
 

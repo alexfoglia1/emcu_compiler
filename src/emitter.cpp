@@ -4,7 +4,7 @@ constexpr U32 ramEnd = 65536, appBase = 4096, instructionBytes = 13;
 
 [[noreturn]] void error(const Location& location, const string& message)
 {
-    throw Diagnostic{ location, message };
+    throw Diagnostic{location, message};
 }
 
 unsigned width(Scalar t)
@@ -54,6 +54,33 @@ U32 literalValue(const string& spelling, const Location& where)
     return n;
 }
 
+// Keep every declaration in the byte-array group so the assembler
+// preserves the exact order. Bound list length for std::regex.
+void Emitter::emitData()
+{
+    lines.push_back(".data: base " + to_string(target.dataBase));
+    const auto& data = layout.initialData;
+    if (data.size() != layout.dataBytes)
+        error(p.functions.at(analysis.mainFunction).where, "Inconsistent .data image");
+    for (std::size_t i = 0; i < data.size();)
+    {
+        const auto start = i;
+        string line = ".ecdata" + to_string(start) + " byte [";
+        if (!data[i])
+        {
+            while (i < data.size() && !data[i]) ++i;
+            line += to_string(i - start) + ":0";
+        }
+        else
+        {
+            do {
+                if (i != start) line += ",";
+                line += to_string(static_cast<unsigned char>(data[i++]));
+            } while (i < data.size() && i - start < 64);
+        }
+        lines.push_back(line + "]");
+    }
+}
 
 Assembly Emitter::run()
 {
@@ -69,19 +96,13 @@ Assembly Emitter::run()
     if (target.textBase < appBase || target.textBase >= target.frameBase)
         error(start, "Invalid textBase for EMCU");
     if (layout.dataBytes && (target.dataBase < appBase || target.dataBase % 4 ||
-        dataEnd > target.frameBase))
+                             dataEnd > target.frameBase))
         error(start, "Invalid or unaligned .data section");
 
     for (std::size_t i = 0; i < p.functions.size(); ++i)
         functions.emplace(p.functions[i].name, i);
 
-    // L'assembler raggruppa le dichiarazioni per tipo: un buffer unico
-    // conserva esattamente il padding calcolato da planStorage.
-    if (layout.dataBytes)
-    {
-        lines.push_back(".data: base " + to_string(target.dataBase));
-        lines.push_back(".ecdata byte [" + to_string(layout.dataBytes) + ":0]");
-    }
+    if (layout.dataBytes) emitData();
     lines.push_back(".text: base " + to_string(target.textBase));
     imm("fp", target.frameBase);
     imm("g30", target.frameBase);
@@ -108,7 +129,7 @@ Assembly Emitter::run()
     const U64 textEnd = target.textBase + instructions * instructionBytes;
     if (layout.dataBytes && target.textBase < dataEnd && target.dataBase < textEnd)
         error(start, "Generated .text overlaps .data (text size " +
-            to_string(instructions * instructionBytes) + " bytes)");
+                     to_string(instructions * instructionBytes) + " bytes)");
     const U64 imageEnd = layout.dataBytes ? std::max(textEnd, dataEnd) : textEnd;
     if (imageEnd > target.frameBase) error(start, "Program exceeds frameBase");
     for (std::size_t i = 0; i < layout.frameBytes.size(); ++i)
@@ -191,9 +212,38 @@ void Emitter::store(Scalar t)
     emit(width(t) == 1 ? "sby l2 l0" : width(t) == 2 ? "swd l2 l0" : "sln l2 l0");
 }
 
+void Emitter::initString(std::size_t index, const StringInitializer& s)
+{
+    const auto& object = layout.objects.at(index);
+    if (object.kind == Storage::Kind::Global) return; // Already in the EELF.
+    const auto size = static_cast<U32>(s.bytes.size());
+    slot(index);
+    imm("l1", target.dataBase + object.templateOffset.value());
+    imm("l3", size);
+    const auto copy = label();
+    mark(copy);
+    emit("lby l0 l1");
+    emit("sby l2 l0");
+    emit("sum l1 l1 g28");
+    emit("sum l2 l2 g28");
+    emit("sub l3 l3 g28");
+    emit("jne " + copy + " l3 g27");
+    if (object.bytes > size)
+    {
+        const auto clear = label();
+        imm("l3", object.bytes - size);
+        mark(clear);
+        emit("sby l2 g27");
+        emit("sum l2 l2 g28");
+        emit("sub l3 l3 g28");
+        emit("jne " + clear + " l3 g27");
+    }
+}
+
 void Emitter::init(const Declaration& d)
 {
     const auto index = nextSymbol++;
+    if (d.stringInitializer) return initString(index, *d.stringInitializer);
     if (!d.initializer) return;
     value(*d.initializer);
     slot(index);
@@ -235,8 +285,35 @@ void Emitter::function(std::size_t index)
     emit("ret");
 }
 
-void Emitter::call(const Call& c)
+void Emitter::call(const Call& c, ExprId id)
 {
+    if (c.function == "__int")
+    {
+        // La fase semantica ha gia' validato il letterale e la firma.
+        const auto& vector = expr(c.arguments.at(0));
+        const auto index = literalValue(std::get<Literal>(vector.node).spelling, vector.where);
+        for (std::size_t j = 1; j < c.arguments.size(); ++j)
+        {
+            value(c.arguments[j]); // scalare o indirizzo base del vettore
+            push("l0");
+        }
+        // RA e' gia' salvato dal prologo. La ISR consuma gli argomenti con POP.
+        emit("int " + to_string(index));
+        const auto argc = c.arguments.size() - 1;
+        if (argc == 1) emit("sum g29 g29 g28");
+        else if (argc > 1)
+        {
+            imm("l4", static_cast<U32>(argc));
+            emit("sum g29 g29 l4");
+        }
+        if (const auto& result = info(id).type)
+        {
+            emit("mov l0 g31");
+            convert(result->element);
+        }
+        return;
+    }
+
     const auto i = functions.at(c.function);
     const auto& fn = p.functions.at(i);
     for (std::size_t j = 0; j < c.arguments.size(); ++j)
@@ -337,7 +414,7 @@ void Emitter::value(ExprId id)
     }
     else if (const auto* u = std::get_if<Unary>(&e.node)) unary(*u, e.where);
     else if (const auto* b = std::get_if<Binary>(&e.node)) binary(*b, e.where);
-    else call(std::get<Call>(e.node));
+    else call(std::get<Call>(e.node), id);
 }
 
 void Emitter::unary(const Unary& u, const Location& where)

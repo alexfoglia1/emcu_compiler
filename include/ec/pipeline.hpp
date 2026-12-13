@@ -47,12 +47,14 @@ struct Storage {
     Kind kind;
     std::int32_t offset; // Relativo alla base dati o al frame
     std::uint32_t bytes;
+    std::optional<std::uint32_t> templateOffset{}; // Local string in .data
 };
 
 struct Layout {
     std::vector<Storage> objects; // Stesso ordine di Analysis::symbols
     std::vector<std::uint32_t> frameBytes; // Ordine di Program::functions
     std::uint32_t dataBytes;
+    std::string initialData; // Global objects and local string templates
 };
 
 // 5. Determinare occupazione dei vettori, allineamenti, posizioni dei

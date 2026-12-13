@@ -51,7 +51,7 @@ struct ObjectType {
 using ReturnType = std::optional<Scalar>; // Assente per void
 
 enum class TokenKind {
-    Identifier, IntegerLiteral, CharacterLiteral, TypeName, Void,
+    Identifier, IntegerLiteral, CharacterLiteral, StringLiteral, TypeName, Void,
     If, Else, While, For, Return,
     LeftParen, RightParen, LeftBrace, RightBrace, LeftBracket, RightBracket,
     Semicolon, Comma, Operator, End
@@ -86,7 +86,16 @@ struct Variable {
     std::string name;
 };
 
-struct Declaration { Variable variable; std::optional<ExprId> initializer; };
+struct StringInitializer {
+    Location where;
+    std::string bytes; // Decoded bytes including the final NUL
+};
+
+struct Declaration {
+    Variable variable;
+    std::optional<ExprId> initializer;
+    std::optional<StringInitializer> stringInitializer{};
+};
 struct ExpressionStatement { ExprId expression; };
 struct Block { std::vector<StmtId> statements; };
 

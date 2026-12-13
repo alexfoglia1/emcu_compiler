@@ -66,7 +66,16 @@ void LayoutPlanner::visit(StmtId id)
 {
     const auto& node = program.statements.at(id.index).node;
     if (const auto* declaration = std::get_if<Declaration>(&node))
+    {
         place(declaration->variable, Kind::Local);
+        if (const auto& s = declaration->stringInitializer)
+        {
+            if (layout.initialData.size() + s->bytes.size() > applicationBytes)
+                throw Diagnostic{s->where, "String templates exceed EMCU RAM"};
+            layout.objects.back().templateOffset = static_cast<std::uint32_t>(layout.initialData.size());
+            layout.initialData += s->bytes;
+        }
+    }
     else if (const auto* block = std::get_if<Block>(&node))
     {
         for (const auto child : block->statements) visit(child);
@@ -94,6 +103,12 @@ Layout LayoutPlanner::run()
     for (const auto& global : program.globals)
         place(global.variable, Kind::Global);
     layout.dataBytes = static_cast<std::uint32_t>(alignUp(cursor, word));
+    layout.initialData.resize(layout.dataBytes, 0);
+    for (std::size_t i = 0; i < program.globals.size(); ++i)
+    {
+        if (const auto& s = program.globals[i].stringInitializer)
+            layout.initialData.replace(layout.objects[i].offset, s->bytes.size(), s->bytes);
+    }
 
     for (const auto& fn : program.functions)
     {
@@ -107,5 +122,7 @@ Layout LayoutPlanner::run()
         throw Diagnostic{ analysis.symbols.at(layout.objects.size()).declaration.where,
                          "Unexpected symbol after storage planning" };
 
+    layout.dataBytes = static_cast<std::uint32_t>(alignUp(layout.initialData.size(), word));
+    layout.initialData.resize(layout.dataBytes, 0);
     return std::move(layout);
 }
