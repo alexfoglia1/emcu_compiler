@@ -6,11 +6,15 @@ add_executable(ecc
     src/pipeline.cpp
 	src/parser.cpp
 	src/semantic.cpp
+    src/storage.cpp
+    src/emitter.cpp
 
     include/ec/model.hpp
     include/ec/pipeline.hpp
 	include/ec/parser.hpp
 	include/ec/semantic.hpp
+    include/ec/storage.hpp
+    include/ec/emitter.hpp
 )
 target_include_directories(ecc PRIVATE include)
 target_compile_features(ecc PRIVATE cxx_std_17)

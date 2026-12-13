@@ -5,6 +5,8 @@
 #include "ec/pipeline.hpp"
 #include "ec/semantic.hpp"
 #include "ec/parser.hpp"
+#include "ec/storage.hpp"
+#include "ec/emitter.hpp"
 
 
 static const std::regex defineRegex(R"(^\s*#define\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+(.+)$)");
@@ -215,5 +217,39 @@ ec::Result<ec::Analysis> ec::analyze(const ec::Program& program)
     catch (const ec::Diagnostic& diagnostic)
     {
         return std::vector<ec::Diagnostic>{diagnostic};
+    }
+}
+
+
+ec::Result<ec::emcu::Layout> ec::emcu::planStorage(const ec::Program& program, const ec::Analysis& analysis)
+{
+    try
+    {
+        return LayoutPlanner(program, analysis).run();
+    }
+    catch (const ec::Diagnostic& diagnostic)
+    {
+        return std::vector<ec::Diagnostic>{diagnostic};
+    }
+}
+
+
+ec::Result<ec::emcu::Assembly> ec::emcu::emitAssembly(const ec::Program& program, const ec::Analysis& analysis, const ec::emcu::Layout& layout, const ec::emcu::Target& target)
+{
+    try
+    {
+        return Emitter(program, analysis, layout, target).run();
+    }
+    catch (const ec::Diagnostic& diagnostic)
+    {
+        return std::vector<ec::Diagnostic>{diagnostic};
+    }
+    catch (const std::out_of_range&)
+    {
+        return std::vector<ec::Diagnostic>{{{{}, 1, 1}, "Invalid AST or layout index"}};
+    }
+    catch (const std::bad_optional_access&)
+    {
+        return std::vector<ec::Diagnostic>{{{{}, 1, 1}, "Missing expression type or symbol"}};
     }
 }

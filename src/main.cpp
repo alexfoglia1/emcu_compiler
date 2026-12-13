@@ -70,12 +70,14 @@ int main(int argc, char* argv[])
         return EXIT_FAILURE;
 
     const auto& program = std::get<ec::Program>(res_prs);
+    std::cout << "\nParsing file " << source.path << " ...\n";
 
     std::cout << "Functions:   " << program.functions.size() << '\n';
     std::cout << "Globals:     " << program.globals.size() << '\n';
     std::cout << "Statements:  " << program.statements.size() << '\n';
     std::cout << "Expressions: " << program.expressions.size() << '\n';
 
+    std::cout << "\nAnalyzing file " << source.path << " ...\n";
     auto res_sem = ec::analyze(program);
 
     if (!checkResult(res_sem))
@@ -83,11 +85,49 @@ int main(int argc, char* argv[])
 
     const auto& analysis = std::get<ec::Analysis>(res_sem);
 
-    std::cout << "Semantic analysis successful\n";
+    std::cout << "Successfull semantic analysis\n";
     std::cout << "Symbols: " << analysis.symbols.size() << '\n';
     std::cout << "Entry point: "
         << program.functions[analysis.mainFunction].name << '\n';
 
-    std::cerr << "Compilazione eC non implementata. Nessun .S generato.\n";
-    return 2;
+    std::cout << "\nPlanning memory layout ...\n";
+    auto res_layout = ec::emcu::planStorage(program, analysis);
+
+    if (!checkResult(res_layout))
+        return EXIT_FAILURE;
+
+    const auto& layout = std::get<ec::emcu::Layout>(res_layout);
+    std::cout << "Successfull layout planning\n";
+
+    std::cout << "Data size: " << layout.dataBytes << " bytes\n";
+
+    for (std::size_t i = 0; i < program.functions.size(); ++i)
+    {
+        std::cout << "Frame " << program.functions[i].name
+            << ": " << layout.frameBytes[i] << " bytes\n";
+    }
+
+    const ec::emcu::Target target{
+        0x2000,  // Text
+        0x8000,  // Data
+        0xC000   // Frame base
+    };
+
+    std::cout << "Text base: " << target.textBase << "\n";
+    std::cout << "Data base: " << target.dataBase << "\n";
+    std::cout << "Frame base: " << target.frameBase << "\n";
+
+    std::cout << "\nBuilding emcu asm source ...\n";
+
+    auto emitted = ec::emcu::emitAssembly(program, analysis, layout, target);
+
+    if (!checkResult(emitted))
+        return EXIT_FAILURE;
+
+    const auto& assembly = std::get<ec::emcu::Assembly>(emitted);
+
+    std::ofstream output("output.S");
+    output << assembly.source;
+
+    std::cout << "Generated output.S\n";
 }
