@@ -67,6 +67,7 @@ Analysis SemanticAnalyzer::run()
     registerFunctions();
     for (const auto& decl : _program.globals) declareVariable(decl.variable);
     validateEntryPoint();
+    InterruptFlow(_program, _analysis, _functions).run();
     for (const auto& decl : _program.globals) initializer(decl);
     for (const auto& fn : _program.functions) function(fn);
     leaveScope();
@@ -78,8 +79,8 @@ void SemanticAnalyzer::registerFunctions()
     for (std::size_t i = 0; i < _program.functions.size(); ++i)
     {
         const auto& fn = _program.functions[i];
-        if (fn.name == "__int")
-            fail(fn.where, "Reserved intrinsic name '__int'");
+        if (fn.name == "__int" || fn.name == "__register_isr")
+            fail(fn.where, "Reserved intrinsic name '" + fn.name + "'");
         if (!_functions.emplace(fn.name, i).second)
             fail(fn.where, "Duplicate function '" + fn.name + "'");
     }
@@ -242,7 +243,7 @@ bool SemanticAnalyzer::statement(StmtId id)
 
 ExpressionInfo SemanticAnalyzer::expression(ExprId id)
 {
-    const auto info = infer(expr(id));
+    const auto info = infer(id);
     _analysis.expressions.at(id.index) = info;
     return info;
 }
@@ -263,25 +264,27 @@ Scalar SemanticAnalyzer::requireTarget(ExprId id)
     return info.type->element;
 }
 
-ExpressionInfo SemanticAnalyzer::call(const Call& node, const Location& where)
+ExpressionInfo SemanticAnalyzer::call(const Call& node, ExprId id)
 {
+    const auto& where = expr(id).where;
     if (lookup(node.function))
         fail(where, "Object '" + node.function + "' is not callable");
+    if (node.function == "__register_isr")
+    {
+        expression(node.arguments.front());
+        const auto& handler = expr(node.arguments[1]);
+        const auto& name = std::get<Name>(handler.node).identifier;
+        if (lookup(name)) fail(handler.where, "Object '" + name + "' is not callable");
+        return {std::nullopt, std::nullopt, false};
+    }
     if (node.function == "__int")
     {
-        if (node.arguments.empty())
-            fail(where, "__int expects an interrupt vector");
-
-        const auto id = node.arguments.front();
-        const auto& vector = expr(id);
-        const auto* literal = std::get_if<Literal>(&vector.node);
-        if (!literal || character(*literal))
-            fail(vector.where, "Expected integer literal for interrupt vector");
-        const auto index = number(*literal, vector.where);
-        if (index > 255)
-            fail(vector.where, "Interrupt vector must be in [0, 255]");
-        expression(id);
-
+        const auto vectorId = node.arguments.front();
+        expression(vectorId);
+        if (const auto& target = _analysis.isrFunction.at(id.index))
+            return checkArguments(node, where, _program.functions.at(*target), 1);
+        const auto& vector = expr(vectorId);
+        const auto index = number(std::get<Literal>(vector.node), vector.where);
         // ABI di firmware.S. Il vettore non occupa uno slot sullo stack.
         const auto argc = node.arguments.size() - 1;
         if (index <= 3)
@@ -314,15 +317,20 @@ ExpressionInfo SemanticAnalyzer::call(const Call& node, const Location& where)
 
     const auto it = _functions.find(node.function);
     if (it == _functions.end()) fail(where, "Unknown function '" + node.function + "'");
-    const auto& fn = _program.functions[it->second];
-    if (fn.parameters.size() != node.arguments.size())
-        fail(where, "Function '" + node.function + "' expects " +
-             std::to_string(fn.parameters.size()) + " arguments, got " +
-             std::to_string(node.arguments.size()));
+    return checkArguments(node, where, _program.functions.at(it->second), 0);
+}
 
-    for (std::size_t i = 0; i < node.arguments.size(); ++i)
+ExpressionInfo SemanticAnalyzer::checkArguments(const Call& node, const Location& where,
+                                               const Function& fn, std::size_t skip)
+{
+    const auto argc = node.arguments.size() - skip;
+    if (fn.parameters.size() != argc)
+        fail(where, std::string(skip ? "ISR '" : "Function '") + fn.name + "' expects " +
+             std::to_string(fn.parameters.size()) + " arguments, got " + std::to_string(argc));
+
+    for (std::size_t i = 0; i < argc; ++i)
     {
-        const auto arg = node.arguments[i];
+        const auto arg = node.arguments[i + skip];
         const auto& parameter = fn.parameters[i].type;
         if (!parameter.extent)
             requireScalar(arg);
@@ -338,8 +346,9 @@ ExpressionInfo SemanticAnalyzer::call(const Call& node, const Location& where)
     return {std::nullopt, std::nullopt, false};
 }
 
-ExpressionInfo SemanticAnalyzer::infer(const Expression& e)
+ExpressionInfo SemanticAnalyzer::infer(ExprId id)
 {
+    const auto& e = expr(id);
     if (const auto* lit = std::get_if<Literal>(&e.node))
     {
         if (character(*lit)) return scalar(Scalar::Char);
@@ -407,5 +416,201 @@ ExpressionInfo SemanticAnalyzer::infer(const Expression& e)
             return scalar(commonType(lhs, rhs));
         fail(e.where, "Unknown binary operator '" + op + "'");
     }
-    return call(std::get<Call>(e.node), e.where);
+    return call(std::get<Call>(e.node), id);
+}
+// An external ISR is represented by p.functions.size(). Its POP convention
+// differs from eC, even when the source-level parameter types coincide.
+bool InterruptFlow::merge(State& into, const State& from)
+{
+    if (!from) return false;
+    if (!into) { into = from; return true; }
+    bool grew = false;
+    for (const auto& [slot, targets] : *from)
+    {
+        auto& current = into->at(slot);
+        const auto n = current.size();
+        current.insert(targets.begin(), targets.end());
+        if (current.size() != n) grew = true;
+    }
+    return grew;
+}
+
+bool InterruptFlow::compatible(std::size_t a, std::size_t b) const
+{
+    if (a == b) return true;
+    if (a == p.functions.size() || b == p.functions.size()) return false;
+    const auto& x = p.functions[a];
+    const auto& y = p.functions[b];
+    if (x.result != y.result || x.parameters.size() != y.parameters.size()) return false;
+    for (std::size_t i = 0; i < x.parameters.size(); ++i)
+    {
+        const auto& t = x.parameters[i].type;
+        const auto& u = y.parameters[i].type;
+        if (t.element != u.element || t.extent != u.extent) return false;
+    }
+    return true;
+}
+
+void InterruptFlow::run()
+{
+    analysis.isrFunction.resize(p.expressions.size());
+    Table initial;
+    for (std::size_t i = 0; i < p.expressions.size(); ++i)
+    {
+        const auto& e = p.expressions[i];
+        const auto* c = std::get_if<Call>(&e.node);
+        if (!c || (c->function != "__int" && c->function != "__register_isr")) continue;
+        const bool install = c->function == "__register_isr";
+        if (install && c->arguments.size() != 2)
+            fail(e.where, "__register_isr expects a vector and a function name");
+        if (c->arguments.empty()) fail(e.where, "__int expects an interrupt vector");
+        const auto& v = p.expressions.at(c->arguments[0].index);
+        const auto* lit = std::get_if<Literal>(&v.node);
+        if (!lit || character(*lit)) fail(v.where, "Expected integer literal for interrupt vector");
+        const auto slot = number(*lit, v.where);
+        if (slot > 255) fail(v.where, "Interrupt vector must be in [0, 255]");
+        vectors[i] = slot;
+        if (!install) continue;
+
+        const auto& h = p.expressions.at(c->arguments[1].index);
+        const auto* name = std::get_if<Name>(&h.node);
+        if (!name) fail(h.where, "Expected ISR function name without parentheses");
+        const auto it = functions.find(name->identifier);
+        if (it == functions.end()) fail(h.where, "Unknown ISR '" + name->identifier + "'");
+        analysis.isrFunction[i] = it->second;
+        initial[slot] = {p.functions.size()};
+    }
+    if (initial.empty()) return;
+
+    // Compute summaries until recursive calls and all branches stabilize.
+    do
+    {
+        changed = false;
+        State entry = initial;
+        for (const auto& d : p.globals)
+            if (d.initializer) expression(*d.initializer, entry);
+        invoke(analysis.mainFunction, entry);
+        for (auto& [context, output] : exits)
+        {
+            State state = context.second, returns;
+            statement(p.functions.at(context.first).body, state, returns);
+            merge(returns, state);
+            if (merge(output, returns)) changed = true;
+        }
+    } while (changed);
+
+    for (const auto& [id, targets] : calls)
+    {
+        const auto first = *targets.begin();
+        for (auto t : targets)
+            if (!compatible(first, t))
+                fail(p.expressions[id].where, "INT " + std::to_string(vectors.at(id)) +
+                     " may reach incompatible handlers or calling conventions");
+        if (first != p.functions.size()) analysis.isrFunction[id] = first;
+    }
+}
+
+InterruptFlow::State InterruptFlow::invoke(std::size_t fn, const State& input)
+{
+    if (!input || fn == p.functions.size()) return input;
+    auto [it, fresh] = exits.try_emplace(Context{fn, *input});
+    if (fresh) changed = true;
+    return it->second;
+}
+
+void InterruptFlow::expression(ExprId id, State& state)
+{
+    if (!state) return;
+    const auto& node = p.expressions.at(id.index).node;
+    if (const auto* c = std::get_if<Call>(&node))
+    {
+        if (c->function == "__register_isr")
+        {
+            state->at(vectors.at(id.index)) = {analysis.isrFunction.at(id.index).value()};
+            return;
+        }
+        for (auto arg : c->arguments) expression(arg, state);
+        if (!state) return;
+        if (c->function == "__int")
+        {
+            const auto it = state->find(vectors.at(id.index));
+            if (it == state->end()) return;
+            State after;
+            for (auto target : it->second)
+            {
+                calls[id.index].insert(target);
+                merge(after, invoke(target, state));
+            }
+            state = std::move(after);
+        }
+        else if (const auto it = functions.find(c->function); it != functions.end())
+            state = invoke(it->second, state);
+    }
+    else if (const auto* u = std::get_if<Unary>(&node)) expression(u->operand, state);
+    else if (const auto* b = std::get_if<Binary>(&node))
+    {
+        expression(b->lhs, state);
+        if (b->op == "&&" || b->op == "||")
+        {
+            State rhs = state;
+            expression(b->rhs, rhs);
+            merge(state, rhs);
+        }
+        else expression(b->rhs, state);
+    }
+    else if (const auto* a = std::get_if<Assignment>(&node))
+    {
+        expression(a->target, state);
+        expression(a->value, state);
+    }
+    else if (const auto* s = std::get_if<Subscript>(&node))
+        expression(s->index, state);
+}
+
+void InterruptFlow::statement(StmtId id, State& state, State& returns)
+{
+    if (!state) return;
+    const auto& node = p.statements.at(id.index).node;
+    if (const auto* d = std::get_if<Declaration>(&node))
+    {
+        if (d->initializer) expression(*d->initializer, state);
+    }
+    else if (const auto* e = std::get_if<ExpressionStatement>(&node))
+        expression(e->expression, state);
+    else if (const auto* b = std::get_if<Block>(&node))
+    {
+        for (auto child : b->statements) statement(child, state, returns);
+    }
+    else if (const auto* branch = std::get_if<If>(&node))
+    {
+        expression(branch->condition, state);
+        State alternate = state;
+        statement(branch->thenBranch, state, returns);
+        if (branch->elseBranch) statement(*branch->elseBranch, alternate, returns);
+        merge(state, alternate);
+    }
+    else if (const auto* ret = std::get_if<Return>(&node))
+    {
+        if (ret->value) expression(*ret->value, state);
+        merge(returns, state);
+        state.reset();
+    }
+    else
+    {
+        const auto* f = std::get_if<For>(&node);
+        if (f && f->init) statement(*f->init, state, returns);
+        const auto condition = f ? f->condition : std::optional<ExprId>{std::get<While>(node).condition};
+        const auto body = f ? f->body : std::get<While>(node).body;
+        State head = state;
+        for (;;)
+        {
+            state = head;
+            if (condition) expression(*condition, state);
+            State next = state;
+            statement(body, next, returns);
+            if (f && f->step) expression(*f->step, next);
+            if (!merge(head, next)) break;
+        }
+        if (!condition) state.reset();
+    }
 }

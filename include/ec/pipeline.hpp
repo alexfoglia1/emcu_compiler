@@ -30,6 +30,9 @@ struct ExpressionInfo {
 };
 
 struct Analysis {
+    // By ExprId. Registration target or representative eC signature for INT.
+    // An empty slot uses the external firmware ABI.
+    std::vector<std::optional<std::size_t>> isrFunction;
     std::size_t mainFunction; // Indice in Program::functions
     std::vector<Symbol> symbols;
     std::vector<ExpressionInfo> expressions; // Indicizzate da ExprId

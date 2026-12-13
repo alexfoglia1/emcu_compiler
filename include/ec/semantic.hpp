@@ -2,6 +2,8 @@
 #include "ec/pipeline.hpp"
 
 #include <charconv>
+#include <map>
+#include <set>
 #include <limits>
 #include <string_view>
 #include <system_error>
@@ -47,8 +49,38 @@ private:
 
     const Expression& expr(ExprId id) const { return _program.expressions.at(id.index); }
     ExpressionInfo expression(ExprId id);
-    ExpressionInfo infer(const Expression& e);
+    ExpressionInfo infer(ExprId id);
     Scalar requireScalar(ExprId id);
     Scalar requireTarget(ExprId id);
-    ExpressionInfo call(const Call& node, const Location& where);
+    ExpressionInfo call(const Call& node, ExprId id);
+    ExpressionInfo checkArguments(const Call& node, const Location& where,
+                                  const Function& fn, std::size_t skip);
+};
+
+// Propagate possible IVT contents in execution order, independently of the
+// order of function definitions. Only vectors written by this program matter.
+class InterruptFlow
+{
+    using Targets = std::set<std::size_t>;
+    using Table = std::map<std::uint32_t, Targets>;
+    using State = std::optional<Table>; // nullopt = unreachable
+    using Context = std::pair<std::size_t, Table>;
+    const Program& p;
+    Analysis& analysis;
+    const std::unordered_map<std::string, std::size_t>& functions;
+    std::map<Context, State> exits;
+    std::map<std::size_t, std::uint32_t> vectors;
+    std::map<std::size_t, Targets> calls;
+    bool changed = false;
+
+    static bool merge(State& into, const State& from);
+    State invoke(std::size_t fn, const State& input);
+    void expression(ExprId id, State& state);
+    void statement(StmtId id, State& state, State& returns);
+    bool compatible(std::size_t a, std::size_t b) const;
+public:
+    InterruptFlow(const Program& program, Analysis& result,
+                  const std::unordered_map<std::string, std::size_t>& names)
+        : p(program), analysis(result), functions(names) {}
+    void run();
 };

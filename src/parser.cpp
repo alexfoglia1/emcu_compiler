@@ -85,6 +85,7 @@ ec::Scalar Parser::parseType()
     static const std::unordered_map<std::string, ec::Scalar> types{
         {"int8_t", ec::Scalar::Int8},     {"uint8_t", ec::Scalar::UInt8},
         {"int16_t", ec::Scalar::Int16},   {"uint16_t", ec::Scalar::UInt16},
+        {"int", ec::Scalar::Int32},
         {"int32_t", ec::Scalar::Int32},   {"uint32_t", ec::Scalar::UInt32},
         {"char", ec::Scalar::Char}
     };

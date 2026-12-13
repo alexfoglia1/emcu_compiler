@@ -115,7 +115,7 @@ Assembly Emitter::run()
     for (const auto& d : p.globals) init(d);
     emit("jal " + functionLabel(analysis.mainFunction));
     mark("ecDone");
-    jump("ecDone");
+    emit("jmp 0");
 
     for (std::size_t i = 0; i < p.functions.size(); ++i) function(i);
     if (nextSymbol != layout.objects.size()) error(start, "Storage traversal mismatch");
@@ -287,11 +287,29 @@ void Emitter::function(std::size_t index)
 
 void Emitter::call(const Call& c, ExprId id)
 {
+    if (c.function == "__register_isr")
+    {
+        const auto& vector = expr(c.arguments.at(0));
+        const auto index = literalValue(std::get<Literal>(vector.node).spelling, vector.where);
+        emit("lim l0 IVT(" + to_string(index) + ")");
+        emit("lim l1 " + functionLabel(analysis.isrFunction.at(id.index).value()));
+        emit("sln l0 l1");
+        return;
+    }
     if (c.function == "__int")
     {
         // La fase semantica ha gia' validato il letterale e la firma.
         const auto& vector = expr(c.arguments.at(0));
         const auto index = literalValue(std::get<Literal>(vector.node).spelling, vector.where);
+        if (const auto& targetFn = analysis.isrFunction.at(id.index))
+        {
+            // The eC prologue consumes the arguments and restores G29 itself.
+            const auto& fn = p.functions.at(*targetFn);
+            arguments(c, fn, 1);
+            emit("int " + to_string(index));
+            if (fn.result) emit("mov l0 g31");
+            return;
+        }
         for (std::size_t j = 1; j < c.arguments.size(); ++j)
         {
             value(c.arguments[j]); // scalare o indirizzo base del vettore
@@ -316,15 +334,20 @@ void Emitter::call(const Call& c, ExprId id)
 
     const auto i = functions.at(c.function);
     const auto& fn = p.functions.at(i);
-    for (std::size_t j = 0; j < c.arguments.size(); ++j)
+    arguments(c, fn, 0);
+    emit("jal " + functionLabel(i));
+    if (fn.result) emit("mov l0 g31");
+}
+
+void Emitter::arguments(const Call& c, const Function& fn, std::size_t skip)
+{
+    for (std::size_t j = 0; j < fn.parameters.size(); ++j)
     {
-        value(c.arguments[j]);
-        const auto& t = fn.parameters.at(j).type;
+        value(c.arguments.at(j + skip));
+        const auto& t = fn.parameters[j].type;
         if (!t.extent) convert(t.element);
         push("l0");
     }
-    emit("jal " + functionLabel(i));
-    if (fn.result) emit("mov l0 g31");
 }
 
 void Emitter::statement(StmtId id)

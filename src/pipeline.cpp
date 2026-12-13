@@ -26,6 +26,7 @@ static const std::unordered_map<std::string, ec::TokenKind> keywords =
     {"uint8_t",  ec::TokenKind::TypeName},
     {"int16_t",  ec::TokenKind::TypeName},
     {"uint16_t", ec::TokenKind::TypeName},
+    {"int",      ec::TokenKind::TypeName},
     {"int32_t",  ec::TokenKind::TypeName},
     {"uint32_t", ec::TokenKind::TypeName},
     {"char",     ec::TokenKind::TypeName}

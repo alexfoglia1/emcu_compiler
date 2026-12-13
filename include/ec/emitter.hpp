@@ -68,6 +68,7 @@ class Emitter
     void unary(const Unary& u, const Location& where);
     void binary(const Binary& b, const Location& where);
     void compare(const string& op, bool unsignedOperands);
+    void arguments(const Call& c, const Function& fn, std::size_t skip);
     void call(const Call& c, ExprId id);
     void statement(StmtId id);
     void function(std::size_t index);
