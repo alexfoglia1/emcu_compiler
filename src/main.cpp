@@ -25,15 +25,72 @@ bool checkResult(const ec::Result<T>& result)
     return true;
 }
 
+static int help(const std::string& executable, int status)
+{
+    std::cout << "Usage: " << executable << " [options] <source.S>\n"
+        << "EMCU Assembler\n\nOptions:\n"
+        << "  -h, --help               Displays this help.\n"
+        << "  --help-all               Displays all options.\n"
+        << "  -v, --version            Displays version information.\n"
+        << "  -o, --output <filename>  Output S file.\n"
+        << "\nArguments:\n  source     eC source file.\n";
+    return status;
+}
+
+
 int main(int argc, char* argv[])
 {
-    if (argc != 2) {
-        std::cerr << "Usage: ecc sourcefile.ec\n";
-        return EXIT_FAILURE;
+    std::vector<std::string> args;
+    std::string outputFile = "output.S";
+    bool positional = false;
+
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string arg = argv[i];
+        if (positional || arg.empty() || arg[0] != '-' || arg == "-")
+            args.push_back(arg);
+        else if (arg == "--")
+            positional = true;
+        else if (arg == "-h" || arg == "--help" || arg == "--help-all" || arg == "-?")
+            return help(argv[0], 0);
+        else if (arg == "-v" || arg == "--version")
+        {
+            std::cout << "ecc 0.1.0\n";
+            return 0;
+        }
+        else if (arg == "-o" || arg == "--output")
+        {
+            if (++i == argc)
+            {
+                std::cerr << "emcu-asm: Missing value after '" << arg << "'.\n";
+                return 1;
+            }
+            outputFile = argv[i];
+        }
+        else if (arg.rfind("--output=", 0) == 0)
+            outputFile = arg.substr(9);
+        else if (arg.rfind("-o", 0) == 0)
+            outputFile = arg.substr(arg[2] == '=' ? 3 : 2);
+        else
+        {
+            std::cerr << "emcu-asm: Unknown option '" << arg << "'.\n";
+            return 1;
+        }
     }
 
+    if (args.size() != 1)
+    {
+        std::cerr << "Expected exactly one source file." << std::endl;
+        return help(argv[0], 1);
+    }
+
+    const std::string sourceFile = args.at(0);
+    std::cout << "Source:" << sourceFile << std::endl;
+    std::cout << "Output:" << outputFile << std::endl;
+
+
     ec::SourceFile source{argv[1], {}};
-    std::ifstream input(source.path, std::ios::binary);
+    std::ifstream input(sourceFile, std::ios::binary);
     if (!input) {
         std::cerr << "Cannot open " << source.path << '\n';
         return EXIT_FAILURE;
@@ -70,14 +127,14 @@ int main(int argc, char* argv[])
         return EXIT_FAILURE;
 
     const auto& program = std::get<ec::Program>(res_prs);
-    std::cout << "\nParsing file " << source.path << " ...\n";
+    std::cout << "\nParsing file " << sourceFile << " ...\n";
 
     std::cout << "Functions:   " << program.functions.size() << '\n';
     std::cout << "Globals:     " << program.globals.size() << '\n';
     std::cout << "Statements:  " << program.statements.size() << '\n';
     std::cout << "Expressions: " << program.expressions.size() << '\n';
 
-    std::cout << "\nAnalyzing file " << source.path << " ...\n";
+    std::cout << "\nAnalyzing file " << sourceFile << " ...\n";
     auto res_sem = ec::analyze(program);
 
     if (!checkResult(res_sem))
@@ -126,8 +183,8 @@ int main(int argc, char* argv[])
 
     const auto& assembly = std::get<ec::emcu::Assembly>(emitted);
 
-    std::ofstream output("output.S");
+    std::ofstream output(outputFile);
     output << assembly.source;
 
-    std::cout << "Generated output.S\n";
+    std::cout << "Generated " << outputFile << "\n";
 }
