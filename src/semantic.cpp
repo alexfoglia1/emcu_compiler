@@ -114,7 +114,7 @@ void SemanticAnalyzer::declareVariable(const Variable& var)
     if (var.type.extent)
     {
         const auto n = *var.type.extent;
-        if (!n || n > std::numeric_limits<std::uint32_t>::max() / scalarSize(var.type.element))
+        if (!n || n > std::numeric_limits<std::uint32_t>::max() / scalarSize(var.type.representation()))
             fail(var.where, "Invalid array byte size for '" + var.name + "'");
     }
     _analysis.symbols.push_back({var, scope.id});
@@ -134,7 +134,7 @@ void SemanticAnalyzer::initializer(const Declaration& decl)
     {
         const auto& s = *decl.stringInitializer;
         const auto& t = decl.variable.type;
-        if (!t.extent || t.element != Scalar::Char)
+        if (!t.extent || t.pointerDepth || t.element != Scalar::Char)
             fail(s.where, "String initializer requires a char array");
         if (s.bytes.size() > *t.extent)
             fail(s.where, "String initializer for '" + decl.variable.name +
@@ -145,7 +145,7 @@ void SemanticAnalyzer::initializer(const Declaration& decl)
     if (!decl.initializer) return;
     if (decl.variable.type.extent)
         fail(decl.variable.where, "Array initializers are not supported");
-    requireScalar(*decl.initializer);
+    checkConversion(decl.variable.type, *decl.initializer);
 }
 
 void SemanticAnalyzer::function(const Function& fn)
@@ -209,14 +209,14 @@ bool SemanticAnalyzer::statement(StmtId id)
     }
     else if (const auto* branch = std::get_if<If>(&s.node))
     {
-        requireScalar(branch->condition);
+        valueType(branch->condition);
         const bool thenNext = body(branch->thenBranch);
         const bool elseNext = !branch->elseBranch || body(*branch->elseBranch);
         return thenNext || elseNext;
     }
     else if (const auto* loop = std::get_if<While>(&s.node))
     {
-        requireScalar(loop->condition);
+        valueType(loop->condition);
         body(loop->body);
         return !alwaysTrue(loop->condition);
     }
@@ -224,7 +224,7 @@ bool SemanticAnalyzer::statement(StmtId id)
     {
         enterScope();
         if (loopFor->init) statement(*loopFor->init);
-        if (loopFor->condition) requireScalar(*loopFor->condition);
+        if (loopFor->condition) valueType(*loopFor->condition);
         if (loopFor->step) expression(*loopFor->step);
         body(loopFor->body);
         leaveScope();
@@ -235,7 +235,7 @@ bool SemanticAnalyzer::statement(StmtId id)
     {
         if (_returnType && !ret->value) fail(s.where, "Expected a return value");
         if (!_returnType && ret->value) fail(s.where, "Void function cannot return a value");
-        if (ret->value) requireScalar(*ret->value);
+        if (ret->value) checkConversion(*_returnType, *ret->value);
         return false;
     }
     return true;
@@ -248,20 +248,48 @@ ExpressionInfo SemanticAnalyzer::expression(ExprId id)
     return info;
 }
 
-Scalar SemanticAnalyzer::requireScalar(ExprId id)
+ObjectType SemanticAnalyzer::valueType(ExprId id)
 {
     const auto info = expression(id);
     if (!info.type) fail(expr(id).where, "Void expression used as a value");
-    if (info.type->extent) fail(expr(id).where, "Expected scalar, found array");
-    return info.type->element;
+    return info.type->asValue();
 }
 
-Scalar SemanticAnalyzer::requireTarget(ExprId id)
+Scalar SemanticAnalyzer::requireScalar(ExprId id)
+{
+    const auto t = valueType(id);
+    if (t.pointerDepth) fail(expr(id).where, "Expected integer, found pointer");
+    return t.element;
+}
+
+bool SemanticAnalyzer::nullConstant(ExprId id) const
+{
+    const auto& e = expr(id);
+    const auto* literal = std::get_if<Literal>(&e.node);
+    return literal && !character(*literal) && number(*literal, e.where) == 0;
+}
+
+void SemanticAnalyzer::checkConversion(const ObjectType& target, ExprId source)
+{
+    const auto from = valueType(source);
+    const auto to = target.asValue();
+    if (!to.pointerDepth && !from.pointerDepth) return;
+    if (to.pointerDepth && nullConstant(source)) return;
+    if (to.pointerDepth != from.pointerDepth || to.element != from.element)
+        fail(expr(source).where, "Incompatible pointer conversion, use an explicit cast");
+    if (from.volatileMask & ~to.volatileMask)
+        fail(expr(source).where, "Implicit conversion discards volatile");
+    const auto immediate = std::uint64_t{1} << (to.pointerDepth - 1);
+    if ((from.volatileMask ^ to.volatileMask) & ~immediate)
+        fail(expr(source).where, "Incompatible nested pointer qualifiers");
+}
+
+ObjectType SemanticAnalyzer::requireTarget(ExprId id)
 {
     const auto info = expression(id);
     if (!info.assignable || !info.type || info.type->extent)
         fail(expr(id).where, "Expected a modifiable scalar variable or array element");
-    return info.type->element;
+    return *info.type;
 }
 
 ExpressionInfo SemanticAnalyzer::call(const Call& node, ExprId id)
@@ -297,9 +325,9 @@ ExpressionInfo SemanticAnalyzer::call(const Call& node, ExprId id)
             const auto arg = node.arguments[1];
             if (index == 0) // printf
             {
-                const auto t = expression(arg).type;
-                if (!t || !t->extent || t->element != Scalar::Char)
-                    fail(expr(arg).where, "INT 0 expects a char array");
+                const auto t = valueType(arg);
+                if (t.pointerDepth != 1 || t.element != Scalar::Char)
+                    fail(expr(arg).where, "INT 0 expects a char array or char pointer");
             }
             else requireScalar(arg); // print_two, putchar
             return {std::nullopt, std::nullopt, false};
@@ -333,16 +361,16 @@ ExpressionInfo SemanticAnalyzer::checkArguments(const Call& node, const Location
         const auto arg = node.arguments[i + skip];
         const auto& parameter = fn.parameters[i].type;
         if (!parameter.extent)
-            requireScalar(arg);
+            checkConversion(parameter, arg);
         else
         {
             const auto actual = expression(arg).type;
-            if (!actual || actual->extent != parameter.extent || actual->element != parameter.element)
+            if (!actual || *actual != parameter)
                 fail(expr(arg).where, "Incompatible array for parameter '" +
                      fn.parameters[i].name + "' of '" + fn.name + "'");
         }
     }
-    if (fn.result) return scalar(*fn.result);
+    if (fn.result) return {fn.result->asValue(), std::nullopt, false};
     return {std::nullopt, std::nullopt, false};
 }
 
@@ -365,8 +393,11 @@ ExpressionInfo SemanticAnalyzer::infer(ExprId id)
     if (const auto* sub = std::get_if<Subscript>(&e.node))
     {
         const auto array = expression(sub->array);
-        if (!array.type || !array.type->extent) fail(e.where, "Subscript requires an array");
+        if (!array.type || !array.type->asValue().pointerDepth)
+            fail(e.where, "Subscript requires an array or pointer");
         requireScalar(sub->index);
+        const auto element = array.type->dereferenced();
+        if (!array.type->extent) return {element, std::nullopt, true};
         const auto& index = expr(sub->index);
         if (const auto* lit = std::get_if<Literal>(&index.node))
         {
@@ -384,29 +415,65 @@ ExpressionInfo SemanticAnalyzer::infer(ExprId id)
                     fail(index.where, "Array index out of bounds");
             }
         }
-        return {ObjectType{array.type->element, std::nullopt}, array.symbol, true};
+        return {element, array.symbol, true};
     }
     if (const auto* a = std::get_if<Assignment>(&e.node))
     {
         const auto target = requireTarget(a->target);
-        requireScalar(a->value);
-        return scalar(target);
+        checkConversion(target, a->value);
+        return {target.asValue(), std::nullopt, false};
+    }
+    if (const auto* c = std::get_if<Cast>(&e.node))
+    {
+        valueType(c->operand);
+        return {c->type.asValue(), std::nullopt, false};
     }
     if (const auto* u = std::get_if<Unary>(&e.node))
     {
         const auto& op = u->op;
         if (op == "++" || op == "--" || op == "post++" || op == "post--")
-            return scalar(requireTarget(u->operand));
+            return {requireTarget(u->operand).asValue(), std::nullopt, false};
+        if (op == "&")
+        {
+            auto t = requireTarget(u->operand);
+            if (t.pointerDepth >= 63) fail(e.where, "Too many pointer levels");
+            ++t.pointerDepth;
+            return {t, std::nullopt, false};
+        }
+        if (op == "*")
+        {
+            const auto t = valueType(u->operand);
+            if (!t.pointerDepth) fail(e.where, "Cannot dereference an integer, cast to a pointer first");
+            return {t.dereferenced(), std::nullopt, true};
+        }
+        if (op == "!") { valueType(u->operand); return scalar(Scalar::Int32); }
         const auto type = requireScalar(u->operand);
-        if (op == "!") return scalar(Scalar::Int32);
         if (op == "+" || op == "-" || op == "~") return scalar(promote(type));
         fail(e.where, "Unknown unary operator '" + op + "'");
     }
     if (const auto* b = std::get_if<Binary>(&e.node))
     {
-        const auto lhs = requireScalar(b->lhs);
-        const auto rhs = requireScalar(b->rhs);
+        const auto left = valueType(b->lhs);
+        const auto right = valueType(b->rhs);
         const auto& op = b->op;
+        if (left.pointerDepth || right.pointerDepth)
+        {
+            if (op == "&&" || op == "||") return scalar(Scalar::Int32);
+            if (left.pointerDepth && !right.pointerDepth && (op == "+" || op == "-"))
+                return {left, std::nullopt, false};
+            if (right.pointerDepth && !left.pointerDepth && op == "+")
+                return {right, std::nullopt, false};
+            const bool compatible = left.pointerDepth == right.pointerDepth &&
+                                    left.element == right.element;
+            if ((op == "==" || op == "!=") &&
+                (compatible || nullConstant(b->lhs) || nullConstant(b->rhs)))
+                return scalar(Scalar::Int32);
+            if (compatible && (op == "-" || op == "<" || op == ">" || op == "<=" || op == ">="))
+                return scalar(Scalar::Int32);
+            fail(e.where, "Invalid pointer operands for '" + op + "'");
+        }
+        const auto lhs = left.element;
+        const auto rhs = right.element;
         if (op == "<<" || op == ">>") return scalar(promote(lhs));
         if (op == "==" || op == "!=" || op == "<" || op == ">" ||
             op == "<=" || op == ">=" || op == "&&" || op == "||")
@@ -446,7 +513,7 @@ bool InterruptFlow::compatible(std::size_t a, std::size_t b) const
     {
         const auto& t = x.parameters[i].type;
         const auto& u = y.parameters[i].type;
-        if (t.element != u.element || t.extent != u.extent) return false;
+        if (t != u) return false;
     }
     return true;
 }
@@ -546,6 +613,7 @@ void InterruptFlow::expression(ExprId id, State& state)
         else if (const auto it = functions.find(c->function); it != functions.end())
             state = invoke(it->second, state);
     }
+    else if (const auto* cast = std::get_if<Cast>(&node)) expression(cast->operand, state);
     else if (const auto* u = std::get_if<Unary>(&node)) expression(u->operand, state);
     else if (const auto* b = std::get_if<Binary>(&node))
     {
@@ -564,7 +632,10 @@ void InterruptFlow::expression(ExprId id, State& state)
         expression(a->value, state);
     }
     else if (const auto* s = std::get_if<Subscript>(&node))
+    {
+        expression(s->array, state);
         expression(s->index, state);
+    }
 }
 
 void InterruptFlow::statement(StmtId id, State& state, State& returns)

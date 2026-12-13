@@ -15,6 +15,7 @@ static const std::regex defineRegex(R"(^\s*#define\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+
 
 static const std::unordered_map<std::string, ec::TokenKind> keywords =
 {
+    {"volatile", ec::TokenKind::Volatile},
     {"void",     ec::TokenKind::Void},
     {"if",       ec::TokenKind::If},
     {"else",     ec::TokenKind::Else},

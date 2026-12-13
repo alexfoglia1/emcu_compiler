@@ -51,7 +51,10 @@ private:
     ExpressionInfo expression(ExprId id);
     ExpressionInfo infer(ExprId id);
     Scalar requireScalar(ExprId id);
-    Scalar requireTarget(ExprId id);
+    ObjectType requireTarget(ExprId id);
+    ObjectType valueType(ExprId id);
+    bool nullConstant(ExprId id) const;
+    void checkConversion(const ObjectType& target, ExprId source);
     ExpressionInfo call(const Call& node, ExprId id);
     ExpressionInfo checkArguments(const Call& node, const Location& where,
                                   const Function& fn, std::size_t skip);

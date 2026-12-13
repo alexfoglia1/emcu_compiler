@@ -35,7 +35,8 @@ class Parser
         ec::StmtId addStatement(ec::Statement statement);
         ec::ExprId addExpression(ec::Expression expression);
 
-        ec::Scalar parseType();
+        ec::ObjectType parseType();
+        bool startsType() const { return check(K::TypeName) || check(K::Volatile); }
         std::uint32_t parseArraySize();
         ec::Variable parseVariable(bool allowInference = false);
         ec::StringInitializer parseStringInitializer();

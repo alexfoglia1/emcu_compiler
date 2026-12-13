@@ -46,12 +46,39 @@ enum class Scalar {
 struct ObjectType {
     Scalar element;
     std::optional<std::uint32_t> extent; // Assente per uno scalare
+    std::uint32_t pointerDepth = 0;
+    std::uint64_t volatileMask = 0; // bit 0: base type, bit n: nth pointer
+
+    Scalar representation() const { return pointerDepth ? Scalar::UInt32 : element; }
+    ObjectType asValue() const
+    {
+        auto result = *this;
+        if (result.extent)
+        {
+            result.extent.reset();
+            ++result.pointerDepth;
+        }
+        else result.volatileMask &= ~(std::uint64_t{1} << pointerDepth);
+        return result;
+    }
+    ObjectType dereferenced() const
+    {
+        auto result = asValue();
+        --result.pointerDepth; // Caller has checked that the value is a pointer.
+        return result;
+    }
+    bool operator!=(const ObjectType& other) const
+    {
+        return element != other.element || extent != other.extent ||
+               pointerDepth != other.pointerDepth || volatileMask != other.volatileMask;
+    }
+    bool operator==(const ObjectType& other) const { return !(*this != other); }
 };
 
-using ReturnType = std::optional<Scalar>; // Assente per void
+using ReturnType = std::optional<ObjectType>; // Assente per void
 
 enum class TokenKind {
-    Identifier, IntegerLiteral, CharacterLiteral, StringLiteral, TypeName, Void,
+    Identifier, IntegerLiteral, CharacterLiteral, StringLiteral, TypeName, Volatile, Void,
     If, Else, While, For, Return,
     LeftParen, RightParen, LeftBrace, RightBrace, LeftBracket, RightBracket,
     Semicolon, Comma, Operator, End
@@ -70,6 +97,7 @@ struct StmtId { std::size_t index; };
 struct Literal { std::string spelling; };
 struct Name { std::string identifier; };
 struct Subscript { ExprId array; ExprId index; };
+struct Cast { ObjectType type; ExprId operand; };
 struct Unary { std::string op; ExprId operand; };
 struct Binary { std::string op; ExprId lhs; ExprId rhs; };
 struct Assignment { ExprId target; ExprId value; };
@@ -77,7 +105,7 @@ struct Call { std::string function; std::vector<ExprId> arguments; };
 
 struct Expression {
     Location where;
-    std::variant<Literal, Name, Subscript, Unary, Binary, Assignment, Call> node;
+    std::variant<Literal, Name, Subscript, Cast, Unary, Binary, Assignment, Call> node;
 };
 
 struct Variable {

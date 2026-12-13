@@ -60,13 +60,17 @@ ec::Result<ec::Program> Parser::parse()
 
         while (!isAtEnd())
         {
-            // Tipo e nome sono comuni. La parentesi distingue la funzione.
-            if (check(K::Void) ||
-                (check(K::TypeName) && _tokens[_cursor + 1].kind == K::Identifier &&
-                    _tokens[_cursor + 2].kind == K::LeftParen))
-                _program.functions.push_back(parseFunction());
-            else if (check(K::TypeName))
-                _program.globals.push_back(parseDeclaration());
+            if (check(K::Void)) _program.functions.push_back(parseFunction());
+            else if (startsType())
+            {
+                const auto saved = _cursor;
+                parseType();
+                expect(K::Identifier, "Expected declaration name");
+                const bool function = check(K::LeftParen);
+                _cursor = saved;
+                if (function) _program.functions.push_back(parseFunction());
+                else _program.globals.push_back(parseDeclaration());
+            }
             else
                 fail("Expected a function or global declaration");
         }
@@ -80,7 +84,7 @@ ec::Result<ec::Program> Parser::parse()
     }
 }
 
-ec::Scalar Parser::parseType()
+ec::ObjectType Parser::parseType()
 {
     static const std::unordered_map<std::string, ec::Scalar> types{
         {"int8_t", ec::Scalar::Int8},     {"uint8_t", ec::Scalar::UInt8},
@@ -90,10 +94,20 @@ ec::Scalar Parser::parseType()
         {"char", ec::Scalar::Char}
     };
 
+    ec::ObjectType t{};
+    if (match(K::Volatile)) t.volatileMask = 1;
     const auto& token = expect(K::TypeName, "Expected type name");
-    if (auto it = types.find(token.spelling); it != types.end())
-        return it->second;
-    throw ec::Diagnostic{ token.where, "Unknown type '" + token.spelling + "'" };
+    const auto it = types.find(token.spelling);
+    if (it == types.end())
+        throw ec::Diagnostic{token.where, "Unknown type '" + token.spelling + "'"};
+    t.element = it->second;
+    if (match(K::Volatile)) t.volatileMask = 1;
+    while (matchOperator("*"))
+    {
+        if (++t.pointerDepth > 62) fail("Too many pointer levels");
+        if (match(K::Volatile)) t.volatileMask |= std::uint64_t{1} << t.pointerDepth;
+    }
+    return t;
 }
 
 std::uint32_t Parser::parseArraySize()
@@ -119,12 +133,14 @@ ec::Variable Parser::parseVariable(bool allowInference)
 {
     ec::Variable variable{};
     variable.where = peek().where;
-    variable.type.element = parseType();
+    variable.type = parseType();
     variable.name = expect(K::Identifier, "Expected variable name").spelling;
     if (match(K::LeftBracket))
     {
         // Zero is a temporary marker for [] and cannot be written as [0].
-        variable.type.extent = allowInference && check(K::RightBracket) ? 0u : parseArraySize();
+        if (!allowInference && check(K::RightBracket))
+            ++variable.type.pointerDepth; // Unsized array parameter.
+        else variable.type.extent = allowInference && check(K::RightBracket) ? 0u : parseArraySize();
         expect(K::RightBracket, "Expected ']'");
     }
     return variable;
@@ -209,6 +225,7 @@ ec::StmtId Parser::parseStatement()
 {
     switch (peek().kind)
     {
+    case K::Volatile:
     case K::TypeName:
     {
         const auto where = peek().where;
@@ -272,7 +289,7 @@ ec::StmtId Parser::parseFor()
 
     // Il primo ';' viene consumato qui o dalla dichiarazione/espressione.
     if (!match(K::Semicolon))
-        node.init = check(K::TypeName) ? parseStatement() : parseExpressionStatement();
+        node.init = startsType() ? parseStatement() : parseExpressionStatement();
 
     if (!check(K::Semicolon)) node.condition = parseExpression();
     expect(K::Semicolon, "Expected ';' after for condition");
@@ -345,9 +362,18 @@ ec::ExprId Parser::parseBinary(int minPrecedence)
 ec::ExprId Parser::parseUnary()
 {
     const auto& op = peek();
+    if (check(K::LeftParen) && (_tokens.at(_cursor + 1).kind == K::TypeName ||
+                               _tokens.at(_cursor + 1).kind == K::Volatile))
+    {
+        advance();
+        const auto type = parseType();
+        expect(K::RightParen, "Expected ')' after cast type");
+        const auto operand = parseUnary();
+        return addExpression({op.where, ec::Cast{type, operand}});
+    }
     const auto& s = op.spelling;
     if (check(K::Operator) &&
-        (s == "+" || s == "-" || s == "!" || s == "~" || s == "++" || s == "--"))
+        (s == "*" || s == "&" || s == "+" || s == "-" || s == "!" || s == "~" || s == "++" || s == "--"))
     {
         advance();
         const auto operand = parseUnary();

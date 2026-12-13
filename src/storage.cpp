@@ -36,13 +36,12 @@ void LayoutPlanner::place(const Variable& var, Kind kind)
 
     const auto& symbol = analysis.symbols[index];
     const auto& decl = symbol.declaration;
-    if (decl.name != var.name || decl.type.element != var.type.element ||
-        decl.type.extent != var.type.extent || decl.where.path != var.where.path ||
+    if (decl.name != var.name || decl.type != var.type || decl.where.path != var.where.path ||
         decl.where.line != var.where.line || decl.where.column != var.where.column ||
         (symbol.scope == 0) != (kind == Kind::Global))
         throw Diagnostic{ var.where, "Symbol order mismatch at '" + var.name + "'" };
 
-    const Size element = elementBytes(var.type.element);
+    const Size element = elementBytes(var.type.representation());
     const Size count = var.type.extent.value_or(1);
     if (!element || !count || element * count > std::numeric_limits<std::uint32_t>::max())
         throw Diagnostic{ var.where, "Invalid object size for '" + var.name + "'" };

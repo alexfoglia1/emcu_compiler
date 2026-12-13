@@ -54,7 +54,9 @@ class Emitter
 
     const Expression& expr(ExprId id) const { return p.expressions.at(id.index); }
     const ExpressionInfo& info(ExprId id) const { return analysis.expressions.at(id.index); }
-    Scalar type(ExprId id) const { return info(id).type.value().element; }
+    ObjectType valueType(ExprId id) const { return info(id).type.value().asValue(); }
+    Scalar type(ExprId id) const { return valueType(id).representation(); }
+    void pointerOffset(const ObjectType& pointer, bool subtract);
 
     void convert(Scalar t);
     void slot(std::size_t index);

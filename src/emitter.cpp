@@ -171,34 +171,65 @@ void Emitter::slot(std::size_t index)
     }
 }
 
+// L1 = address, L0 = offset in elements. Wrap addresses modulo 2^32.
+void Emitter::pointerOffset(const ObjectType& pointer, bool subtract)
+{
+    const auto stride = width(pointer.dereferenced().representation());
+    if (stride != 1)
+    {
+        imm("l4", stride == 2 ? 1 : 2);
+        emit("shl l0 l0 l4");
+    }
+    if (subtract) needSub = true;
+    else needAdd = true;
+    emit(subtract ? "jal ecUSub" : "jal ecUAdd");
+}
+
+// Compute an lvalue address in L2. Never read the destination here:
+// some loads, including UART RX, have observable side effects.
 void Emitter::address(ExprId id)
 {
     const auto& e = expr(id);
-    const auto symbol = info(id).symbol.value();
-    const auto& variable = analysis.symbols.at(symbol).declaration;
-    const auto* sub = std::get_if<Subscript>(&e.node);
-    if (sub)
+    if (const auto* u = std::get_if<Unary>(&e.node); u && u->op == "*")
     {
-        // Calcolare prima l'indice: puo' chiamare funzioni e sovrascrivere L2.
+        value(u->operand);
+        emit("mov l2 l0");
+        return;
+    }
+    if (const auto* sub = std::get_if<Subscript>(&e.node))
+    {
+        const auto& base = info(sub->array).type.value();
+        if (!base.extent)
+        {
+            value(sub->array);
+            push("l0");
+            value(sub->index);
+            pop("l1");
+            pointerOffset(base, false);
+            emit("mov l2 l0");
+            return;
+        }
         value(sub->index);
-        const auto count = variable.type.extent.value();
-        imm("l4", count);
+        imm("l4", *base.extent);
         emit("and l5 l0 g26");
         emit("jne ecIndexFault l5 g27");
         const auto valid = label();
         emit("jlt " + valid + " l0 l4");
         jump("ecIndexFault");
         mark(valid);
-        if (width(variable.type.element) != 1)
+        if (width(base.representation()) != 1)
         {
-            imm("l4", width(variable.type.element));
+            imm("l4", width(base.representation()));
             emit("mul l0 l0 l4");
         }
+        address(sub->array);
+        emit("sum l2 l2 l0");
+        return;
     }
+    const auto symbol = info(id).symbol.value();
     slot(symbol);
-    if (variable.type.extent && layout.objects.at(symbol).kind == Storage::Kind::Parameter)
+    if (info(id).type->extent && layout.objects.at(symbol).kind == Storage::Kind::Parameter)
         emit("lln l2 l2");
-    if (sub) emit("sum l2 l2 l0");
 }
 
 void Emitter::load(Scalar t)
@@ -247,7 +278,7 @@ void Emitter::init(const Declaration& d)
     if (!d.initializer) return;
     value(*d.initializer);
     slot(index);
-    store(d.variable.type.element); // SBY/SWD troncano al momento dello store.
+    store(d.variable.type.representation()); // SBY/SWD troncano al momento dello store.
 }
 
 void Emitter::function(std::size_t index)
@@ -327,7 +358,7 @@ void Emitter::call(const Call& c, ExprId id)
         if (const auto& result = info(id).type)
         {
             emit("mov l0 g31");
-            convert(result->element);
+            convert(result->representation());
         }
         return;
     }
@@ -345,7 +376,7 @@ void Emitter::arguments(const Call& c, const Function& fn, std::size_t skip)
     {
         value(c.arguments.at(j + skip));
         const auto& t = fn.parameters[j].type;
-        if (!t.extent) convert(t.element);
+        if (!t.extent) convert(t.representation());
         push("l0");
     }
 }
@@ -403,7 +434,7 @@ void Emitter::statement(StmtId id)
         if (r->value)
         {
             value(*r->value);
-            convert(returnType.value());
+            convert(returnType.value().representation());
             emit("mov g31 l0");
         }
         jump(exitLabel);
@@ -421,9 +452,14 @@ void Emitter::value(ExprId id)
         if (info(id).type.value().extent) emit("mov l0 l2");
         else load(type(id));
     }
+    else if (const auto* cast = std::get_if<Cast>(&e.node))
+    {
+        value(cast->operand);
+        convert(cast->type.representation());
+    }
     else if (const auto* a = std::get_if<Assignment>(&e.node))
     {
-        const bool indexed = std::holds_alternative<Subscript>(expr(a->target).node);
+        const bool indexed = !std::holds_alternative<Name>(expr(a->target).node);
         if (indexed)
         {
             address(a->target);
@@ -443,6 +479,19 @@ void Emitter::value(ExprId id)
 void Emitter::unary(const Unary& u, const Location& where)
 {
     const auto& op = u.op;
+    if (op == "&")
+    {
+        address(u.operand);
+        emit("mov l0 l2");
+        return;
+    }
+    if (op == "*")
+    {
+        value(u.operand);
+        emit("mov l2 l0");
+        load(valueType(u.operand).dereferenced().representation());
+        return;
+    }
     const auto t = type(u.operand);
     if (op == "++" || op == "--" || op == "post++" || op == "post--")
     {
@@ -454,7 +503,10 @@ void Emitter::unary(const Unary& u, const Location& where)
         if (t == Scalar::UInt32)
         {
             emit("mov l1 l0");
-            emit("mov l0 g28");
+            const auto operand = valueType(u.operand);
+            if (operand.pointerDepth)
+                imm("l0", width(operand.dereferenced().representation()));
+            else emit("mov l0 g28");
             if (inc) needAdd = true;
             else needSub = true;
             emit(inc ? "jal ecUAdd" : "jal ecUSub");
@@ -539,6 +591,33 @@ void Emitter::binary(const Binary& b, const Location& where)
     push("l0");
     value(b.rhs);
     pop("l1");
+    const auto left = valueType(b.lhs);
+    const auto right = valueType(b.rhs);
+    if ((op == "+" || op == "-") && (left.pointerDepth || right.pointerDepth))
+    {
+        if (left.pointerDepth && right.pointerDepth)
+        {
+            needSub = true;
+            emit("jal ecUSub");
+            const auto stride = width(left.dereferenced().representation());
+            if (stride != 1)
+            {
+                imm("l4", stride);
+                emit("div l0 l0 l4");
+            }
+        }
+        else
+        {
+            if (right.pointerDepth)
+            {
+                emit("mov l4 l0");
+                emit("mov l0 l1");
+                emit("mov l1 l4");
+            }
+            pointerOffset(left.pointerDepth ? left : right, op == "-");
+        }
+        return;
+    }
     const bool u = type(b.lhs) == Scalar::UInt32 || type(b.rhs) == Scalar::UInt32;
     if (op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=")
         compare(op, u);
