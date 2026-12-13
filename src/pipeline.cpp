@@ -1,9 +1,10 @@
-#include "ec/pipeline.hpp"
 #include <regex>
 #include <string>
 #include <sstream>
-#include <regex>
-#include <unordered_map>
+
+#include "ec/pipeline.hpp"
+#include "ec/semantic.hpp"
+#include "ec/parser.hpp"
 
 
 static const std::regex defineRegex(R"(^\s*#define\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+(.+)$)");
@@ -202,5 +203,17 @@ ec::Result<ec::Tokens> ec::tokenize(const ec::TranslationUnit& unit)
 
 ec::Result<ec::Program> ec::parse(const ec::Tokens& tokens)
 {
+    return Parser(tokens).parse();
+}
 
+ec::Result<ec::Analysis> ec::analyze(const ec::Program& program)
+{
+    try
+    {
+        return SemanticAnalyzer(program).run();
+    }
+    catch (const ec::Diagnostic& diagnostic)
+    {
+        return std::vector<ec::Diagnostic>{diagnostic};
+    }
 }

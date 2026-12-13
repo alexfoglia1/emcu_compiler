@@ -1,0 +1,362 @@
+#include "ec/parser.hpp"
+
+const ec::Token& Parser::advance()
+{
+    const auto& token = peek();
+    if (!isAtEnd()) ++_cursor;
+    return token;
+}
+
+bool Parser::match(K kind)
+{
+    if (!check(kind)) return false;
+    advance();
+    return true;
+}
+
+bool Parser::matchOperator(std::string_view op)
+{
+    if (!check(K::Operator) || peek().spelling != op) return false;
+    advance();
+    return true;
+}
+
+[[noreturn]] void Parser::fail(const std::string& message) const
+{
+    const auto found = isAtEnd() ? "end of file" : "'" + peek().spelling + "'";
+    throw ec::Diagnostic{ peek().where, message + ", found " + found };
+}
+
+const ec::Token& Parser::expect(K kind, const std::string& message)
+{
+    if (!check(kind)) fail(message);
+    return advance();
+}
+
+ec::StmtId Parser::addStatement(ec::Statement statement)
+{
+    const ec::StmtId id{ _program.statements.size() };
+    _program.statements.push_back(std::move(statement));
+    return id;
+}
+
+ec::ExprId Parser::addExpression(ec::Expression expression)
+{
+    const ec::ExprId id{ _program.expressions.size() };
+    _program.expressions.push_back(std::move(expression));
+    return id;
+}
+
+ec::Result<ec::Program> Parser::parse()
+{
+    try
+    {
+        if (_tokens.empty() || _tokens.back().kind != K::End)
+        {
+            const auto where = _tokens.empty() ? ec::Location{ {}, 1, 1 } : _tokens.back().where;
+            throw ec::Diagnostic{ where, "Missing End token from lexer" };
+        }
+
+        while (!isAtEnd())
+        {
+            // Tipo e nome sono comuni. La parentesi distingue la funzione.
+            if (check(K::Void) ||
+                (check(K::TypeName) && _tokens[_cursor + 1].kind == K::Identifier &&
+                    _tokens[_cursor + 2].kind == K::LeftParen))
+                _program.functions.push_back(parseFunction());
+            else if (check(K::TypeName))
+                _program.globals.push_back(parseDeclaration());
+            else
+                fail("Expected a function or global declaration");
+        }
+
+        if (_cursor + 1 != _tokens.size()) fail("Premature End token");
+        return std::move(_program);
+    }
+    catch (const ec::Diagnostic& diagnostic)
+    {
+        return std::vector<ec::Diagnostic>{diagnostic};
+    }
+}
+
+ec::Scalar Parser::parseType()
+{
+    static const std::unordered_map<std::string, ec::Scalar> types{
+        {"int8_t", ec::Scalar::Int8},     {"uint8_t", ec::Scalar::UInt8},
+        {"int16_t", ec::Scalar::Int16},   {"uint16_t", ec::Scalar::UInt16},
+        {"int32_t", ec::Scalar::Int32},   {"uint32_t", ec::Scalar::UInt32},
+        {"char", ec::Scalar::Char}
+    };
+
+    const auto& token = expect(K::TypeName, "Expected type name");
+    if (auto it = types.find(token.spelling); it != types.end())
+        return it->second;
+    throw ec::Diagnostic{ token.where, "Unknown type '" + token.spelling + "'" };
+}
+
+std::uint32_t Parser::parseArraySize()
+{
+    const auto& token = expect(K::IntegerLiteral, "Expected array size");
+    std::string_view value = token.spelling;
+    int base = 10;
+    if (value.substr(0, 2) == "0x" || value.substr(0, 2) == "0X")
+    {
+        base = 16;
+        value.remove_prefix(2);
+    }
+
+    std::uint32_t size = 0;
+    const auto end = value.data() + value.size();
+    const auto [ptr, error] = std::from_chars(value.data(), end, size, base);
+    if (error != std::errc{} || ptr != end || size == 0)
+        throw ec::Diagnostic{ token.where, "Invalid array size '" + token.spelling + "'" };
+    return size;
+}
+
+ec::Variable Parser::parseVariable()
+{
+    ec::Variable variable{};
+    variable.where = peek().where;
+    variable.type.element = parseType();
+    variable.name = expect(K::Identifier, "Expected variable name").spelling;
+    if (match(K::LeftBracket))
+    {
+        variable.type.extent = parseArraySize();
+        expect(K::RightBracket, "Expected ']'");
+    }
+    return variable;
+}
+
+// Una dichiarazione globale va in globals. Una locale diventa uno Statement.
+ec::Declaration Parser::parseDeclaration()
+{
+    ec::Declaration declaration{ parseVariable(), std::nullopt };
+    if (matchOperator("=")) declaration.initializer = parseExpression();
+    expect(K::Semicolon, "Expected ';'");
+    return declaration;
+}
+
+ec::Function Parser::parseFunction()
+{
+    ec::Function function{};
+    function.where = peek().where;
+    if (!match(K::Void)) function.result = parseType();
+    function.name = expect(K::Identifier, "Expected function name").spelling;
+    expect(K::LeftParen, "Expected '('");
+    if (!check(K::RightParen))
+    {
+        do
+        {
+            function.parameters.push_back(parseVariable());
+        } while (match(K::Comma));
+    }
+    expect(K::RightParen, "Expected ')'");
+    function.body = parseBlock();
+    return function;
+}
+
+ec::StmtId Parser::parseStatement()
+{
+    switch (peek().kind)
+    {
+    case K::TypeName:
+    {
+        const auto where = peek().where;
+        return addStatement({ where, parseDeclaration() });
+    }
+    case K::LeftBrace: return parseBlock();
+    case K::If:        return parseIf();
+    case K::While:     return parseWhile();
+    case K::For:       return parseFor();
+    case K::Return:    return parseReturn();
+    case K::Else:      fail("Unexpected 'else' without matching 'if'");
+    case K::Semicolon:
+        // Il modello non ha EmptyStatement. Un blocco vuoto rappresenta il no-op.
+        return addStatement({ advance().where, ec::Block{} });
+    default:           return parseExpressionStatement();
+    }
+}
+
+ec::StmtId Parser::parseBlock()
+{
+    const auto& opening = expect(K::LeftBrace, "Expected '{'");
+    ec::Block block{};
+    while (!check(K::RightBrace) && !isAtEnd())
+        block.statements.push_back(parseStatement());
+    expect(K::RightBrace, "Expected '}'");
+    return addStatement({ opening.where, std::move(block) });
+}
+
+ec::ExprId Parser::parseParenthesized()
+{
+    expect(K::LeftParen, "Expected '('");
+    const auto expression = parseExpression();
+    expect(K::RightParen, "Expected ')'");
+    return expression;
+}
+
+ec::StmtId Parser::parseIf()
+{
+    const auto& keyword = expect(K::If, "Expected 'if'");
+    ec::If node{};
+    node.condition = parseParenthesized();
+    node.thenBranch = parseStatement();
+    // L'if piu' interno consuma per primo l'eventuale else.
+    if (match(K::Else)) node.elseBranch = parseStatement();
+    return addStatement({ keyword.where, node });
+}
+
+ec::StmtId Parser::parseWhile()
+{
+    const auto& keyword = expect(K::While, "Expected 'while'");
+    const auto condition = parseParenthesized();
+    const auto body = parseStatement();
+    return addStatement({ keyword.where, ec::While{condition, body} });
+}
+
+ec::StmtId Parser::parseFor()
+{
+    const auto& keyword = expect(K::For, "Expected 'for'");
+    ec::For node{};
+    expect(K::LeftParen, "Expected '('");
+
+    // Il primo ';' viene consumato qui o dalla dichiarazione/espressione.
+    if (!match(K::Semicolon))
+        node.init = check(K::TypeName) ? parseStatement() : parseExpressionStatement();
+
+    if (!check(K::Semicolon)) node.condition = parseExpression();
+    expect(K::Semicolon, "Expected ';' after for condition");
+
+    if (!check(K::RightParen)) node.step = parseExpression();
+    expect(K::RightParen, "Expected ')' after for clauses");
+    node.body = parseStatement();
+    return addStatement({ keyword.where, node });
+}
+
+ec::StmtId Parser::parseReturn()
+{
+    const auto& keyword = expect(K::Return, "Expected 'return'");
+    ec::Return node{};
+    if (!check(K::Semicolon)) node.value = parseExpression();
+    expect(K::Semicolon, "Expected ';' after return");
+    return addStatement({ keyword.where, node });
+}
+
+ec::StmtId Parser::parseExpressionStatement()
+{
+    const auto where = peek().where;
+    const auto expr = parseExpression();
+    expect(K::Semicolon, "Expected ';' after expression");
+    return addStatement({ where, ec::ExpressionStatement{expr} });
+}
+
+// Priorita' crescenti. Zero indica un token che termina l'espressione binaria.
+int precedence(std::string_view op)
+{
+    if (op == "||") return 1;
+    if (op == "&&") return 2;
+    if (op == "|")  return 3;
+    if (op == "^")  return 4;
+    if (op == "&")  return 5;
+    if (op == "==" || op == "!=") return 6;
+    if (op == "<" || op == "<=" || op == ">" || op == ">=") return 7;
+    if (op == "<<" || op == ">>") return 8;
+    if (op == "+" || op == "-") return 9;
+    if (op == "*" || op == "/" || op == "%") return 10;
+    return 0;
+}
+
+ec::ExprId Parser::parseExpression()
+{
+    const auto target = parseBinary(1);
+    const auto& op = peek();
+    if (!matchOperator("=")) return target;
+
+    // Associativita' destra: a = (b = c). L'analisi semantica verifica il target.
+    const auto value = parseExpression();
+    return addExpression({ op.where, ec::Assignment{target, value} });
+}
+
+ec::ExprId Parser::parseBinary(int minPrecedence)
+{
+    auto lhs = parseUnary();
+    while (check(K::Operator))
+    {
+        const int priority = precedence(peek().spelling);
+        if (priority < minPrecedence) break;
+        const auto& op = advance();
+        // Gli operatori di pari precedenza restano nel ciclo esterno.
+        const auto rhs = parseBinary(priority + 1);
+        lhs = addExpression({ op.where, ec::Binary{op.spelling, lhs, rhs} });
+    }
+    return lhs;
+}
+
+ec::ExprId Parser::parseUnary()
+{
+    const auto& op = peek();
+    const auto& s = op.spelling;
+    if (check(K::Operator) &&
+        (s == "+" || s == "-" || s == "!" || s == "~" || s == "++" || s == "--"))
+    {
+        advance();
+        const auto operand = parseUnary();
+        return addExpression({ op.where, ec::Unary{s, operand} });
+    }
+    return parsePostfix();
+}
+
+ec::ExprId Parser::parsePostfix()
+{
+    auto expr = parsePrimary();
+    while (check(K::LeftBracket))
+    {
+        const auto& bracket = advance();
+        const auto index = parseExpression();
+        expect(K::RightBracket, "Expected ']'");
+        expr = addExpression({ bracket.where, ec::Subscript{expr, index} });
+    }
+
+    // Unary non ha un flag postfix. Manteniamo distinti i++ e ++i nell'AST.
+    if (check(K::Operator) && (peek().spelling == "++" || peek().spelling == "--"))
+    {
+        const auto& op = advance();
+        expr = addExpression({ op.where, ec::Unary{"post" + op.spelling, expr} });
+    }
+    return expr;
+}
+
+ec::ExprId Parser::parseCall(const ec::Token& name)
+{
+    ec::Call call{ name.spelling, {} };
+    expect(K::LeftParen, "Expected '('");
+    if (!check(K::RightParen))
+    {
+        do
+        {
+            call.arguments.push_back(parseExpression());
+        } while (match(K::Comma));
+    }
+    expect(K::RightParen, "Expected ')' after arguments");
+    return addExpression({ name.where, std::move(call) });
+}
+
+ec::ExprId Parser::parsePrimary()
+{
+    const auto& token = peek();
+    switch (token.kind)
+    {
+    case K::IntegerLiteral:
+    case K::CharacterLiteral:
+        advance();
+        return addExpression({ token.where, ec::Literal{token.spelling} });
+    case K::Identifier:
+        advance();
+        if (check(K::LeftParen)) return parseCall(token);
+        return addExpression({ token.where, ec::Name{token.spelling} });
+    case K::LeftParen:
+        return parseParenthesized();
+    default:
+        fail("Expected expression");
+    }
+}

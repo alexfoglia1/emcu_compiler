@@ -4,6 +4,27 @@
 #include <fstream>
 #include <iostream>
 
+template<typename T>
+bool checkResult(const ec::Result<T>& result)
+{
+    if (const auto* errors =
+        std::get_if<std::vector<ec::Diagnostic>>(&result))
+    {
+        for (const auto& error : *errors)
+        {
+            std::cerr << error.where.path.string()
+                << ":" << error.where.line
+                << ":" << error.where.column
+                << ": error: " << error.message
+                << '\n';
+        }
+
+        return false;
+    }
+
+    return true;
+}
+
 int main(int argc, char* argv[])
 {
     if (argc != 2) {
@@ -31,29 +52,42 @@ int main(int argc, char* argv[])
 
     auto res_pp = ec::preprocess(source);
 
-    if (auto* unit = std::get_if<ec::TranslationUnit>(&res_pp))
-    {
-        for (const auto& line : *unit)
-        {
-            std::cout << line.origin.line << " | " << line.text << std::endl;
-        }
+    if (!checkResult(res_pp))
+        return EXIT_FAILURE;
 
-        auto res_lxr = ec::tokenize(*unit);
+    const auto& unit = std::get<ec::TranslationUnit>(res_pp);
 
-        if (auto* tokens = std::get_if<ec::Tokens>(&res_lxr))
-        {
-            auto res_prs = ec::parse(*tokens);
-        }
-    }
+    auto res_lxr = ec::tokenize(unit);
 
-    // TODO: propagare le diagnostiche e fermarsi al primo stadio fallito.
-    // 1. ec::preprocess(source)
-    // 2. ec::tokenize(unit)
-    // 3. ec::parse(tokens)
-    // 4. ec::analyze(program)
-    // 5. ec::emcu::planStorage(program, analysis)
-    // 6. ec::emcu::emitAssembly(program, analysis, layout, target)
-    // 7. Scrivere il sorgente .S solo dopo il completamento delle verifiche.
+    if (!checkResult(res_lxr))
+        return EXIT_FAILURE;
+
+    const auto& tokens = std::get<ec::Tokens>(res_lxr);
+
+    auto res_prs = ec::parse(tokens);
+
+    if (!checkResult(res_prs))
+        return EXIT_FAILURE;
+
+    const auto& program = std::get<ec::Program>(res_prs);
+
+    std::cout << "Functions:   " << program.functions.size() << '\n';
+    std::cout << "Globals:     " << program.globals.size() << '\n';
+    std::cout << "Statements:  " << program.statements.size() << '\n';
+    std::cout << "Expressions: " << program.expressions.size() << '\n';
+
+    auto res_sem = ec::analyze(program);
+
+    if (!checkResult(res_sem))
+        return EXIT_FAILURE;
+
+    const auto& analysis = std::get<ec::Analysis>(res_sem);
+
+    std::cout << "Semantic analysis successful\n";
+    std::cout << "Symbols: " << analysis.symbols.size() << '\n';
+    std::cout << "Entry point: "
+        << program.functions[analysis.mainFunction].name << '\n';
+
     std::cerr << "Compilazione eC non implementata. Nessun .S generato.\n";
     return 2;
 }
