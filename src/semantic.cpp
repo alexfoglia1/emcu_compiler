@@ -1,5 +1,18 @@
 #include "ec/semantic.hpp"
 
+static std::size_t ivt_index_to_n_arguments(uint32_t index)
+{
+    //TODO : definire le interrupt in un header
+    switch (index)
+    {
+        case 0: return 1;
+        case 1: return 0;
+        case 2: return 1;
+        case 3: return 0;
+    }
+
+    return 0;
+}
 
 [[noreturn]] void fail(const Location& where, std::string message)
 {
@@ -317,11 +330,14 @@ ExpressionInfo SemanticAnalyzer::call(const Call& node, ExprId id)
         const auto argc = node.arguments.size() - 1;
         if (index <= 3)
         {
-            const std::size_t expected = index == 1 ? 0 : 1;
+            const std::size_t expected = ivt_index_to_n_arguments(index);
             if (argc != expected)
                 fail(where, "INT " + std::to_string(index) + " expects " +
                      std::to_string(expected) + " payload argument(s)");
-            if (index == 1) return scalar(Scalar::Char); // getchar
+
+            if (index == 1) return scalar(Scalar::Char);   // getchar
+            if (index == 3) return scalar(Scalar::UInt32); // <-- getticks
+
             const auto arg = node.arguments[1];
             if (index == 0) // printf
             {
@@ -329,7 +345,7 @@ ExpressionInfo SemanticAnalyzer::call(const Call& node, ExprId id)
                 if (t.pointerDepth != 1 || t.element != Scalar::Char)
                     fail(expr(arg).where, "INT 0 expects a char array or char pointer");
             }
-            else requireScalar(arg); // print_two, putchar
+            else requireScalar(arg); // putchar
             return {std::nullopt, std::nullopt, false};
         }
 
