@@ -40,6 +40,7 @@ class Parser
         std::uint32_t parseArraySize();
         ec::Variable parseVariable(bool allowInference = false);
         ec::StringInitializer parseStringInitializer();
+        ec::Declaration parseEmbed();
         ec::Declaration parseDeclaration();
         ec::Function parseFunction();
         ec::StmtId parseStatement();

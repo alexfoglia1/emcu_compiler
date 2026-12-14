@@ -1,5 +1,6 @@
 #include "ec/parser.hpp"
 #include <limits>
+#include <fstream>
 
 const ec::Token& Parser::advance()
 {
@@ -60,7 +61,8 @@ ec::Result<ec::Program> Parser::parse()
 
         while (!isAtEnd())
         {
-            if (check(K::Void)) _program.functions.push_back(parseFunction());
+            if (check(K::Embed)) _program.globals.push_back(parseEmbed());
+            else if (check(K::Void)) _program.functions.push_back(parseFunction());
             else if (startsType())
             {
                 const auto saved = _cursor;
@@ -179,6 +181,35 @@ ec::StringInitializer Parser::parseStringInitializer()
     if (result.bytes.size() > std::numeric_limits<std::uint32_t>::max())
         throw ec::Diagnostic{token.where, "String initializer too large"};
     return result;
+}
+
+ec::Declaration Parser::parseEmbed()
+{
+    const auto& where = advance().where;
+    const auto& name = expect(K::Identifier, "Expected #embed array name");
+    const auto& file = expect(K::StringLiteral, "Expected quoted #embed path");
+    if (name.where.line != where.line || file.where.line != where.line ||
+        (!isAtEnd() && peek().where.line == where.line))
+        throw ec::Diagnostic{where, "Expected #embed name \"path\" on its own line"};
+
+    // Paths are literal, so Windows backslashes are not string escapes.
+    const auto raw = file.spelling.substr(1, file.spelling.size() - 2);
+    if (raw.empty() || raw.find('\0') != std::string::npos)
+        throw ec::Diagnostic{file.where, "Invalid #embed path"};
+    const auto path = where.path.parent_path() / std::filesystem::u8path(raw);
+    std::error_code err;
+    if (!std::filesystem::is_regular_file(path, err))
+        throw ec::Diagnostic{file.where, "Cannot open #embed file '" + raw + "'"};
+    const auto size = std::filesystem::file_size(path, err);
+    if (err || !size || size > 65536)
+        throw ec::Diagnostic{file.where, "Empty or oversized #embed file '" + raw + "'"};
+    std::string bytes(static_cast<std::size_t>(size), '\0');
+    std::ifstream input(path, std::ios::binary);
+    if (!input.read(bytes.data(), static_cast<std::streamsize>(size)) ||
+        input.peek() != std::char_traits<char>::eof() || input.bad())
+        throw ec::Diagnostic{file.where, "Cannot read #embed file '" + raw + "'"};
+    const ec::ObjectType type{ec::Scalar::UInt8, static_cast<std::uint32_t>(size)};
+    return {{name.where, type, name.spelling}, std::nullopt, std::nullopt, std::move(bytes)};
 }
 
 ec::Declaration Parser::parseDeclaration()

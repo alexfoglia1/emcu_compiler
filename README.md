@@ -1,9 +1,35 @@
 # eC per EMCU
 
-Bozza C++17 senza dipendenze Qt. Il driver accetta un solo percorso e legge
-il file in memoria. Nessuna fase del compilatore è implementata. Il codice
-di uscita è 1 per uso errato o errore di I/O, 2 dopo una lettura riuscita.
-Lo 0 è riservato alla futura generazione del file assembly.
+Il compilatore C++17 genera assembly EMCU. Usa `ecc -o output.S gioco.ec`
+per scegliere il file di uscita.
+
+## Risorse binarie con #embed
+
+```c
+#embed mysprite "assets/player.bin"
+
+void main()
+{
+    volatile uint8_t* vram = (volatile uint8_t*)0xF0040000;
+    for (int i = 0; i < 256; ++i)
+        vram[(i / 16) * 320 + (i & 15)] = mysprite[i];
+}
+```
+
+Qui `player.bin` contiene 16 × 16 indici di palette, un byte per pixel.
+La direttiva va a livello globale, su una riga propria senza punto e virgola.
+Usa un percorso letterale tra virgolette, assoluto o relativo al file eC.
+Sono ammessi spazi. Usa preferibilmente `/` anche su Windows.
+
+Il compilatore crea un array globale modificabile `uint8_t[N]` della dimensione
+esatta del file. Conserva ogni byte, senza intestazione o terminatore aggiunto.
+File vuoti, mancanti o oltre la memoria disponibile generano un errore.
+La risorsa occupa spazio in `.data` insieme alle altre globali e alle stringhe.
+Il backend emette i byte direttamente nel sorgente assembly, che resta autonomo.
+
+Esempio completo in `examples/embed/sprite.ec` con `assets/gem.bin` da 64 byte.
+Dalla directory del compilatore, dopo la build, esegui il test con
+`python tests/embed.py <percorso-ecc> <percorso-emcu-asm>`.
 
 ## Build
 

@@ -89,7 +89,7 @@ int main(int argc, char* argv[])
     std::cout << "Output:" << outputFile << std::endl;
 
 
-    ec::SourceFile source{argv[1], {}};
+    ec::SourceFile source{sourceFile, {}};
     std::ifstream input(sourceFile, std::ios::binary);
     if (!input) {
         std::cerr << "Cannot open " << source.path << '\n';

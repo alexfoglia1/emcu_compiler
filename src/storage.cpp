@@ -105,7 +105,9 @@ Layout LayoutPlanner::run()
     layout.initialData.resize(layout.dataBytes, 0);
     for (std::size_t i = 0; i < program.globals.size(); ++i)
     {
-        if (const auto& s = program.globals[i].stringInitializer)
+        if (const auto& bytes = program.globals[i].embeddedBytes)
+            layout.initialData.replace(layout.objects[i].offset, bytes->size(), *bytes);
+        else if (const auto& s = program.globals[i].stringInitializer)
             layout.initialData.replace(layout.objects[i].offset, s->bytes.size(), s->bytes);
     }
 

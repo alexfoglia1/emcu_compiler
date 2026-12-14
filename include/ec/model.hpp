@@ -30,7 +30,7 @@ struct Diagnostic {
 template<class T>
 using Result = std::variant<T, std::vector<Diagnostic>>;
 
-enum class Directive { Include, Define };
+enum class Directive { Include, Define, Embed };
 
 struct SourceLine {
     Location origin;
@@ -78,7 +78,7 @@ struct ObjectType {
 using ReturnType = std::optional<ObjectType>; // Assente per void
 
 enum class TokenKind {
-    Identifier, IntegerLiteral, CharacterLiteral, StringLiteral, TypeName, Volatile, Void,
+    Embed, Identifier, IntegerLiteral, CharacterLiteral, StringLiteral, TypeName, Volatile, Void,
     If, Else, While, For, Return,
     LeftParen, RightParen, LeftBrace, RightBrace, LeftBracket, RightBracket,
     Semicolon, Comma, Operator, End
@@ -123,6 +123,7 @@ struct Declaration {
     Variable variable;
     std::optional<ExprId> initializer;
     std::optional<StringInitializer> stringInitializer{};
+    std::optional<std::string> embeddedBytes{}; // Raw global uint8_t array, no terminator
 };
 struct ExpressionStatement { ExprId expression; };
 struct Block { std::vector<StmtId> statements; };

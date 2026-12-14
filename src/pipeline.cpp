@@ -10,6 +10,7 @@
 #include "ec/emitter.hpp"
 
 
+static const std::regex embedPrefix(R"(^\s*(#embed)\b)");
 static const std::regex defineRegex(R"(^\s*#define\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+(.+)$)");
 
 
@@ -102,7 +103,10 @@ ec::Result<ec::TranslationUnit> ec::preprocess(const ec::SourceFile& root)
 
         ec::SourceLine expanded_line;
 
-        if (std::regex_match(line, match, defineRegex))
+        // Treat the resource name and path literally, even if they contain macros.
+        if (std::regex_search(line, match, embedPrefix))
+            unit.push_back({{root.path, lineNumber, 1}, line});
+        else if (std::regex_match(line, match, defineRegex))
         {
             std::string name = match[1].str();
             std::string value = match[2].str();
@@ -145,6 +149,14 @@ ec::Result<ec::Tokens> ec::tokenize(const ec::TranslationUnit& unit)
     for (auto& line : unit)
     {
         std::size_t cursor = 0;
+        std::smatch prefix;
+        const bool embed = std::regex_search(line.text, prefix, embedPrefix);
+        if (embed)
+        {
+            cursor = prefix.length();
+            tokens.push_back({{line.origin.path, line.origin.line, static_cast<std::size_t>(prefix.position(1)) + 1},
+                              TokenKind::Embed, "#embed"});
+        }
 
         while (cursor < line.text.size())
         {
@@ -216,7 +228,7 @@ ec::Result<ec::Tokens> ec::tokenize(const ec::TranslationUnit& unit)
             {
                 diagnostics.push_back({
                     {line.origin.path, line.origin.line, cursor + 1},
-                    "Unexpected character"
+                    embed ? "Expected #embed name followed by a quoted path" : "Unexpected character"
                     });
 
                 ++cursor;
