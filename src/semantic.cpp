@@ -1,19 +1,5 @@
 #include "ec/semantic.hpp"
 
-static std::size_t ivt_index_to_n_arguments(uint32_t index)
-{
-    //TODO : definire le interrupt in un header
-    switch (index)
-    {
-        case 0: return 1;
-        case 1: return 0;
-        case 2: return 1;
-        case 3: return 0;
-    }
-
-    return 0;
-}
-
 [[noreturn]] void fail(const Location& where, std::string message)
 {
     throw Diagnostic{where, std::move(message)};
@@ -324,32 +310,8 @@ ExpressionInfo SemanticAnalyzer::call(const Call& node, ExprId id)
         expression(vectorId);
         if (const auto& target = _analysis.isrFunction.at(id.index))
             return checkArguments(node, where, _program.functions.at(*target), 1);
-        const auto& vector = expr(vectorId);
-        const auto index = number(std::get<Literal>(vector.node), vector.where);
-        // ABI di firmware.S. Il vettore non occupa uno slot sullo stack.
-        const auto argc = node.arguments.size() - 1;
-        if (index <= 3)
-        {
-            const std::size_t expected = ivt_index_to_n_arguments(index);
-            if (argc != expected)
-                fail(where, "INT " + std::to_string(index) + " expects " +
-                     std::to_string(expected) + " payload argument(s)");
 
-            if (index == 1) return scalar(Scalar::Char);   // getchar
-            if (index == 3) return scalar(Scalar::UInt32); // <-- getticks
-
-            const auto arg = node.arguments[1];
-            if (index == 0) // printf
-            {
-                const auto t = valueType(arg);
-                if (t.pointerDepth != 1 || t.element != Scalar::Char)
-                    fail(expr(arg).where, "INT 0 expects a char array or char pointer");
-            }
-            else requireScalar(arg); // putchar
-            return {std::nullopt, std::nullopt, false};
-        }
-
-        // ISR personalizzate. Lo sviluppatore garantisce la firma e il bilanciamento.
+        // Lo sviluppatore garantisce la firma e il bilanciamento.
         for (std::size_t j = 1; j < node.arguments.size(); ++j)
         {
             const auto arg = node.arguments[j];
