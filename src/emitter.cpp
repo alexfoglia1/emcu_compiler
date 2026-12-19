@@ -348,13 +348,7 @@ void Emitter::call(const Call& c, ExprId id)
         }
         // RA e' gia' salvato dal prologo. La ISR consuma gli argomenti con POP.
         emit("int " + to_string(index));
-        const auto argc = c.arguments.size() - 1;
-        if (argc == 1) emit("sum g29 g29 g28");
-        else if (argc > 1)
-        {
-            imm("l4", static_cast<U32>(argc));
-            emit("sum g29 g29 l4");
-        }
+
         if (const auto& result = info(id).type)
         {
             emit("mov l0 g31");
