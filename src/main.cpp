@@ -67,9 +67,9 @@ int main(int argc, char* argv[])
 {
     std::vector<std::string> args;
     std::string outputFile = "output.S";
-    std::string textBase = "1000h";
-    std::string dataBase = "C000h";
-    std::string frameBase = "F000h";
+    std::string textBase =  "10000h";
+    std::string dataBase =  "30000h";
+    std::string frameBase = "40000h";
 
     bool positional = false;
 

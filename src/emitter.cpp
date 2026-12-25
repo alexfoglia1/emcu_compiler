@@ -1,6 +1,6 @@
 #include "ec/emitter.hpp"
 
-constexpr U32 ramEnd = 65536, appBase = 4096, instructionBytes = 13;
+constexpr U32 ramEnd = 0x04010000, appBase = 0x1000, instructionBytes = 13;
 
 [[noreturn]] void error(const Location& location, const string& message)
 {
