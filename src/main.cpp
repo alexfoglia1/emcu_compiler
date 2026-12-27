@@ -29,7 +29,7 @@ bool checkResult(const ec::Result<T>& result)
 static int help(const std::string& executable, int status)
 {
     std::cout << "Usage: " << executable << " [options] <source.S>\n"
-        << "EMCU Assembler\n\nOptions:\n"
+        << "EMCU Compiler\n\nOptions:\n"
         << "  -h, --help               Displays this help.\n"
         << "  --help-all               Displays all options.\n"
         << "  -v, --version            Displays version information.\n"
