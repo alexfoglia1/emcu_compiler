@@ -23,6 +23,8 @@ class Emitter
     const Layout& layout;
     const Target& target;
     std::unordered_map<string, std::size_t> functions;
+    std::vector<std::string> functionNames;
+    std::string currentFunctionName = "startup";
     std::vector<string> lines;
     std::size_t serial = 0, nextSymbol = 0;
     U64 instructions = 0;
@@ -30,8 +32,8 @@ class Emitter
     string exitLabel;
     ReturnType returnType;
 
-    string label() { return "ecL" + to_string(serial++); }
-    string functionLabel(std::size_t i) const { return "ecFn" + to_string(i); }
+    string label() { return "ecL_" + currentFunctionName + "_" + to_string(serial++); }
+    string functionLabel(std::size_t i) const { return "ecFn_" + functionNames.at(i); }
     void mark(const string& name) { lines.push_back(name + ":"); }
     void emit(const string& instruction)
     {

@@ -59,29 +59,77 @@ U32 literalValue(const string& spelling, const Location& where)
 void Emitter::emitData()
 {
     lines.push_back(".data: base " + to_string(target.dataBase));
+
     const auto& data = layout.initialData;
+
     if (data.size() != layout.dataBytes)
         error(p.functions.at(analysis.mainFunction).where, "Inconsistent .data image");
+
+    struct DataObject
+    {
+        std::size_t offset;
+        std::size_t bytes;
+        string name;
+    };
+
+    std::vector<DataObject> objects;
+
+    for (const auto& obj : layout.objects)
+    {
+        if (obj.kind == Storage::Kind::Global)
+            objects.push_back({ static_cast<std::size_t>(obj.offset), obj.bytes, obj.name });
+        else if (obj.kind == Storage::Kind::Local && obj.templateOffset.has_value())
+            objects.push_back({ *obj.templateOffset, obj.bytes, obj.name });
+    }
+
+    std::sort(objects.begin(), objects.end(), [](const DataObject& a, const DataObject& b)
+        {
+            return a.offset < b.offset;
+        });
+
+    std::size_t objectIndex = 0;
+
     for (std::size_t i = 0; i < data.size();)
     {
+        while (objectIndex < objects.size() && i >= objects[objectIndex].offset + objects[objectIndex].bytes)
+            ++objectIndex;
+
         const auto start = i;
-        string line = ".ecdata" + to_string(start) + " byte [";
+        std::size_t end = data.size();
+        string name = "padding";
+
+        if (objectIndex < objects.size())
+        {
+            const auto& obj = objects[objectIndex];
+
+            if (i >= obj.offset)
+            {
+                name = obj.name;
+                end = std::min(data.size(), obj.offset + obj.bytes);
+            }
+            else
+                end = obj.offset;
+        }
+
+        string line = ".ecData_" + name + "_" + to_string(start) + " byte [";
+
         if (!data[i])
         {
-            while (i < data.size() && !data[i]) ++i;
+            while (i < end && !data[i]) ++i;
             line += to_string(i - start) + ":0";
         }
         else
         {
-            do {
+            do
+            {
                 if (i != start) line += ",";
                 line += to_string(static_cast<unsigned char>(data[i++]));
-            } while (i < data.size() && i - start < 64);
+            } while (i < end && i - start < 64);
         }
+
         lines.push_back(line + "]");
     }
 }
-
 Assembly Emitter::run()
 {
     const auto& start = p.functions.at(analysis.mainFunction).where;
@@ -100,7 +148,10 @@ Assembly Emitter::run()
         error(start, "Invalid or unaligned .data section");
 
     for (std::size_t i = 0; i < p.functions.size(); ++i)
+    {
         functions.emplace(p.functions[i].name, i);
+        functionNames.push_back(p.functions[i].name);
+    }
 
     if (layout.dataBytes) emitData();
     lines.push_back(".text: base " + to_string(target.textBase));
@@ -117,7 +168,12 @@ Assembly Emitter::run()
     mark("ecDone");
     emit("jmp 0");
 
-    for (std::size_t i = 0; i < p.functions.size(); ++i) function(i);
+    for (std::size_t i = 0; i < p.functions.size(); ++i)
+    {
+        currentFunctionName = functionNames.at(i);
+        function(i);
+    }
+
     if (nextSymbol != layout.objects.size()) error(start, "Storage traversal mismatch");
     helpers();
     for (const string trap : {"ecStackFault", "ecIndexFault", "ecMathFault"})

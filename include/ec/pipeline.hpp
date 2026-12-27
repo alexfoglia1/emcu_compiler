@@ -51,6 +51,7 @@ struct Storage {
     std::int32_t offset; // Relativo alla base dati o al frame
     std::uint32_t bytes;
     std::optional<std::uint32_t> templateOffset{}; // Local string in .data
+    std::string name;
 };
 
 struct Layout {

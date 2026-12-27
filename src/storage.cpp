@@ -56,8 +56,13 @@ void LayoutPlanner::place(const Variable& var, Kind kind)
     if (end + layout.dataBytes > applicationBytes)
         throw Diagnostic{ var.where, "EMCU application RAM exceeded by '" + var.name + "'" };
 
-    layout.objects.push_back({ kind, static_cast<std::int32_t>(offset),
-                              static_cast<std::uint32_t>(bytes) });
+    ec::emcu::Storage storage;
+    storage.kind = kind;
+    storage.bytes = static_cast<std::uint32_t>(bytes);
+    storage.offset = static_cast<std::int32_t>(offset);
+    storage.name = var.name;
+
+    layout.objects.push_back(storage);
     cursor = end;
 }
 
