@@ -132,7 +132,7 @@ ec::Result<ec::TranslationUnit> ec::preprocess(const ec::SourceFile& root)
                 lastPos = position + identifier.length();
             }
 
-            expanded_line.text.append(line, lastPos);
+            expanded_line.text.append(line, lastPos, std::string::npos);
             unit.push_back(std::move(expanded_line));
         }
 

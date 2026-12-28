@@ -196,15 +196,15 @@ ec::Declaration Parser::parseEmbed()
     const auto raw = file.spelling.substr(1, file.spelling.size() - 2);
     if (raw.empty() || raw.find('\0') != std::string::npos)
         throw ec::Diagnostic{file.where, "Invalid #embed path"};
-    const auto path = where.path.parent_path() / std::filesystem::u8path(raw);
+    const auto path = where.path.parent_path() / fs::u8path(raw);
     std::error_code err;
-    if (!std::filesystem::is_regular_file(path, err))
+    if (!fs::is_regular_file(path, err))
         throw ec::Diagnostic{file.where, "Cannot open #embed file '" + raw + "'"};
-    const auto size = std::filesystem::file_size(path, err);
+    const auto size = fs::file_size(path, err);
     if (err || !size || size > 65536)
         throw ec::Diagnostic{file.where, "Empty or oversized #embed file '" + raw + "'"};
     std::string bytes(static_cast<std::size_t>(size), '\0');
-    std::ifstream input(path, std::ios::binary);
+    fs::ifstream input(path, std::ios::binary);
     if (!input.read(bytes.data(), static_cast<std::streamsize>(size)) ||
         input.peek() != std::char_traits<char>::eof() || input.bad())
         throw ec::Diagnostic{file.where, "Cannot read #embed file '" + raw + "'"};

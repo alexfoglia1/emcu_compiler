@@ -2,21 +2,22 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <variant>
 #include <vector>
 
+#include "efilesystem.h"
+
 namespace ec {
 
 struct SourceFile {
-    std::filesystem::path path;
+    fs::path path;
     std::string bytes;
 };
 
 struct Location {
-    std::filesystem::path path;
+    fs::path path;
     std::size_t line;    // Da 1
     std::size_t column;  // Da 1
 };
